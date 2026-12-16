@@ -119,33 +119,33 @@ def static_weight(adv) -> int:
 
 
 def slow_target(state: State, package: str, running, open_ids):
-    """The target when no released newer version is outside every advisory: among the versions
-    that close some open advisory (each one's closing version, and the newest release), the one
-    leaving the least static weight (advisories holding it, open or newly opened), newest on a
-    tie. None when nothing newer closes any of `open_ids`."""
+    """The target when no released newer version is outside every advisory: the release newer
+    than `running` that leaves the least static weight (advisories holding it, open or newly
+    opened), newest on a tie, among those that close at least one of `open_ids`. None when no
+    newer release closes any of them."""
     index = state.package_index(package)
-    advisories = state.advisories
-    candidates = set()
-    for adv_id in open_ids:
-        closing = state.closing_version(advisories[adv_id], running)
-        if closing is not None:
-            candidates.add(closing)
-    if not candidates:
+    start = bisect.bisect_right(index.releases, running)
+    if start >= len(index.releases):
         return None
-    versions = state.release_versions[package]
-    newest = versions[-1]
-    if newest > running and any(a not in index.inside[newest] for a in open_ids):
-        candidates.add(newest)
-    best = None
-    for candidate in candidates:
-        left = sum(static_weight(advisories[a]) for a in index.inside[candidate])
-        if best is None or (left, _desc(candidate)) < (best[0], _desc(best[1])):
-            best = (left, candidate)
-    return best[1]
 
+    def closes(position):
+        return any(not index.holds(a, position) for a in open_ids)
 
-def _desc(version):
-    return tuple(-part for part in version)
+    best = index.best_from[start]
+    if closes(best):
+        return index.releases[best]
+    # The cheapest newer release closes nothing: take the cheapest of the open advisories'
+    # closing versions (each closes at least its own advisory).
+    found = None
+    for adv_id in open_ids:
+        closing = index.closing(adv_id, running)
+        if closing is None:
+            continue
+        position = bisect.bisect_left(index.releases, closing)
+        key = (index.static_left[position], -position)
+        if found is None or key < found[0]:
+            found = (key, closing)
+    return None if found is None else found[1]
 
 
 def best_target(state: State, dep, package: str, items: list, day: int, horizon: int):
@@ -167,7 +167,7 @@ def left_value(state: State, dep, package: str, target, open_value: dict, day: i
     """Value of the advisories that still hold `target`: open ones keep theirs, the others
     would open today."""
     left = 0
-    for adv_id in state.package_index(package).inside[target]:
+    for adv_id in state.package_index(package).inside(target):
         if adv_id in open_value:
             left += open_value[adv_id]
         else:
@@ -224,10 +224,14 @@ def _group(state: State, dep, package: str, members: list, entries: dict) -> _Gr
     shared_key = (running, frozenset(members))
     shared = index.planning.get(shared_key)
     if shared is None:
+        closing = {adv_id: index.closing(adv_id, running) for adv_id in members}
         clean = bool(index.clean) and index.clean[-1] > running
-        target = index.clean[-1] if clean else slow_target(state, package, running, members)
-        closing = {adv_id: state.closing_version(advisories[adv_id], running)
-                   for adv_id in members}
+        if clean:
+            target = index.clean[-1]
+        elif any(c is not None for c in closing.values()):
+            target = slow_target(state, package, running, members)
+        else:
+            target = None                  # no newer release closes any of them
         shared = (clean, target, closing)
         index.planning[shared_key] = shared
     group.clean, group.target, closing_of = shared

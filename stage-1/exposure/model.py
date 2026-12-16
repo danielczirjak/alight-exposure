@@ -248,13 +248,11 @@ class State:
 
     def closing_version(self, adv: Advisory, running):
         """The oldest released version newer than `running` outside every range of `adv`."""
-        closers = self.package_index(adv.package).closers[adv.advisory_id]
-        at = bisect.bisect_right(closers, running)
-        return closers[at] if at < len(closers) else None
+        return self.package_index(adv.package).closing(adv.advisory_id, running)
 
     def containing(self, package: str, parsed_version) -> frozenset:
         """The advisories of `package` whose ranges hold the released `parsed_version`."""
-        return self.package_index(package).inside[parsed_version]
+        return self.package_index(package).inside(parsed_version)
 
     def summary(self) -> dict:
         day = self.highest_day
@@ -334,25 +332,86 @@ class State:
 
 class PackageIndex:
     """For one package, from its releases and advisories (ranges never change, so only a new
-    release or advisory rebuilds it): the releases outside each advisory (`closers`, sorted),
-    the advisories holding each release (`inside`) and the releases outside every advisory
-    (`clean`, sorted)."""
-    __slots__ = ("version", "closers", "inside", "clean", "planning")
+    release, advisory or exploit flag rebuilds it). Each advisory's ranges become merged spans
+    of release positions, found by bisect, so the index costs O(advisories x ranges + releases)
+    however the releases and ranges fall:
+
+    - `clean`: releases outside every advisory, sorted;
+    - `static_left[i]`: the summed static weight (severity, x10 if exploited) of the
+      advisories holding release i; `best_from[i]`: the position j >= i with the least
+      `static_left`, the newest on a tie;
+    - `closing(adv, running)`, `holds(adv, i)` and `inside(version)` answer from the spans.
+    """
+    __slots__ = ("version", "releases", "spans", "clean", "static_left", "best_from",
+                 "planning", "_inside")
 
     def __init__(self, state: "State", package: str, version: int):
         self.version = version
-        releases = state.release_versions.get(package, [])
-        advisories = [state.advisories[a] for a in state.advs_by_package.get(package, ())]
-        self.inside = {release: set() for release in releases}
-        self.closers = {}
-        for adv in advisories:
-            outside = []
-            for release in releases:
-                if adv.contains(release):
-                    self.inside[release].add(adv.advisory_id)
+        releases = list(state.release_versions.get(package, ()))
+        self.releases = releases
+        count = len(releases)
+        cover = [0] * (count + 1)
+        weight = [0] * (count + 1)
+        self.spans = {}
+        for adv_id in state.advs_by_package.get(package, ()):
+            adv = state.advisories[adv_id]
+            pieces = sorted(
+                (0 if low is None else bisect.bisect_left(releases, low),
+                 count if high is None else bisect.bisect_left(releases, high))
+                for low, high in adv.ranges)
+            merged = []
+            for start, end in pieces:
+                if start >= end:
+                    continue
+                if merged and start <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], end))
                 else:
-                    outside.append(release)
-            self.closers[adv.advisory_id] = outside
-        self.inside = {release: frozenset(ids) for release, ids in self.inside.items()}
-        self.clean = [release for release in releases if not self.inside[release]]
+                    merged.append((start, end))
+            self.spans[adv_id] = merged
+            w = adv.severity * (10 if adv.exploited_day is not None else 1)
+            for start, end in merged:
+                cover[start] += 1
+                cover[end] -= 1
+                weight[start] += w
+                weight[end] -= w
+        holding, left_sum, left = 0, 0, []
+        clean = []
+        for position in range(count):
+            holding += cover[position]
+            left_sum += weight[position]
+            left.append(left_sum)
+            if holding == 0:
+                clean.append(releases[position])
+        self.clean = clean
+        self.static_left = left
+        best = [0] * count
+        for position in range(count - 1, -1, -1):
+            if position == count - 1 or left[position] < left[best[position + 1]]:
+                best[position] = position
+            else:
+                best[position] = best[position + 1]
+        self.best_from = best
         self.planning = {}      # the planner's per-(running version, open advisories) results
+        self._inside = {}
+
+    def holds(self, adv_id: str, position: int) -> bool:
+        spans = self.spans[adv_id]
+        at = bisect.bisect_right(spans, (position, len(self.releases) + 1)) - 1
+        return at >= 0 and spans[at][0] <= position < spans[at][1]
+
+    def closing(self, adv_id: str, running):
+        """The oldest release newer than `running` outside the advisory, or None."""
+        position = bisect.bisect_right(self.releases, running)
+        if position < len(self.releases) and self.holds(adv_id, position):
+            spans = self.spans[adv_id]
+            position = spans[bisect.bisect_right(spans, (position, len(self.releases) + 1)) - 1][1]
+        return self.releases[position] if position < len(self.releases) else None
+
+    def inside(self, version) -> frozenset:
+        """The advisories holding the released `version`."""
+        found = self._inside.get(version)
+        if found is None:
+            position = bisect.bisect_left(self.releases, version)
+            found = frozenset(a for a in self.spans if self.holds(a, position))
+            self._inside[version] = found
+        return found
