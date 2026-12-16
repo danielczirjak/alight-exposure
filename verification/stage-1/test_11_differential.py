@@ -42,8 +42,8 @@ def play(seed):
         key, path, body, who = newkey(), None, None, None
         if roll < 0.12 and sent:
             path, body, who, key = r.choice(sent)
-            if r.random() < 0.3:
-                body = {**body, "day": body.get("day", 0) + 1}
+            if r.random() < 0.3 and type(body.get("day")) is int:
+                body = {**body, "day": body["day"] + 1}
         elif roll < 0.25:
             who, path, body = "feed", "/releases", {"package": r.choice(pkgs), "version": r.choice(versions), "day": day()}
         elif roll < 0.42:

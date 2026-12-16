@@ -118,7 +118,7 @@ def play(base, quarter, compare_policy):
 
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--candidate", required=True)
+ap.add_argument("--candidate", help="omit to check only the baseline: R90 and R3-R7 on every plan")
 ap.add_argument("--baseline", required=True)
 ap.add_argument("--seeds", default="1,2,3,4,5")
 a = ap.parse_args()
@@ -130,7 +130,15 @@ for seed in [int(x) for x in a.seeds.split(",")]:
     quarter = make_quarter(seed)
     t0 = time.monotonic()
     b = play(a.baseline, quarter, compare_policy=True)
-    c = play(a.candidate, quarter, compare_policy=False)
+    c = play(a.candidate, quarter, compare_policy=False) if a.candidate else None
+    if c is None:
+        ok = not b["violations"] and not b["policy_mismatches"]
+        bad = bad or not ok
+        print(f"{seed:6} {b['loss']:15,}  {b['plans']} plans, {b['upgrades']} upgrades, "
+              f"{len(b['policy_mismatches'])} differ from §14, {len(b['violations'])} break R3-R7, slowest {b['slowest']:.2f}s  ({time.monotonic() - t0:.0f}s)", flush=True)
+        for line in (b["policy_mismatches"] + b["violations"])[:3]:
+            print("   ", line)
+        continue
     tot_b += b["loss"]
     tot_c += c["loss"]
     print(f"{seed:6} {b['loss']:15,} {c['loss']:15,} {100 * (c['loss'] / b['loss'] - 1):+7.2f}%  {c['plans']:5}  "
@@ -145,6 +153,7 @@ for seed in [int(x) for x in a.seeds.split(",")]:
     if c["loss"] >= b["loss"]:
         bad = True
         print(f"  FAIL [R89] candidate loss is not lower than the baseline's on seed {seed}")
-print(f"{'total':>6} {tot_b:15,} {tot_c:15,} {100 * (tot_c / tot_b - 1):+7.2f}%")
+if a.candidate:
+    print(f"{'total':>6} {tot_b:15,} {tot_c:15,} {100 * (tot_c / tot_b - 1):+7.2f}%")
 print("FAIL" if bad else "PASS")
 sys.exit(1 if bad else 0)
