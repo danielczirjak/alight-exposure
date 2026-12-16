@@ -284,9 +284,6 @@ class Model:
             rows = self.exposures()
             if team is not None:
                 rows = [e for e in rows if self.deps[e["deployment_id"]]["team_id"] == team]
-            if "deployment_id" in q:
-                visible(q["deployment_id"][0])
-                rows = [e for e in rows if e["deployment_id"] == q["deployment_id"][0]]
             limit = 100
             if "limit" in q:
                 s = q["limit"][0]
@@ -298,6 +295,9 @@ class Model:
                 if len(ab) != 2 or not all(is_id(x) for x in ab):
                     raise invalid()
                 rows = [e for e in rows if (e["deployment_id"], e["advisory_id"]) > tuple(ab)]
+            if "deployment_id" in q:        # query ids are state: after the 422s (ledger rev 2, R35)
+                visible(q["deployment_id"][0])
+                rows = [e for e in rows if e["deployment_id"] == q["deployment_id"][0]]
             return 200, {"exposures": rows[:limit], "has_more": len(rows) > limit}
         if name == "summary":
             return 200, self.summary()

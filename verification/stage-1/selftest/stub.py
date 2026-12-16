@@ -86,6 +86,15 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         self.go("POST")
 
+    def do_PUT(self):
+        self.go("PUT")
+
+    def do_PATCH(self):
+        self.go("PATCH")
+
+    def do_DELETE(self):
+        self.go("DELETE")
+
     def go(self, method):
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         auth = self.headers.get("Authorization") or ""

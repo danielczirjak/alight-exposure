@@ -290,6 +290,57 @@ def _():
         docker("rm", "-f", "-v", other.name, ok=False)
 
 
+@check("R87,R17", "SIGKILL in the middle of an import leaves the old state or the new one, never a mix")
+def _():
+    deps = [lib.dep(f"d{i:03}", "t1", 1) for i in range(300)]
+    lib.reset(fleet(deps))
+    lib.releases("libz", "1.0.0")
+    for i in range(40):
+        want(lib.advisory(f"A{i:02}"), 201)
+    for d in deps:
+        want(lib.scan(d["deployment_id"], {"libz": "1.0.0"}), 200)
+
+    def state():
+        s = lib.summary()
+        ids = [lib.get(f"/deployments/{d}").status for d in ["d000", "d299", "d1"]]
+        return s, ids
+
+    new_state = state()
+    eq(new_state[0]["open_exposures"], 12000, "setup")
+    big = want(lib.request("GET", "/_test/export"), 200).raw
+    lib.reset()
+    lib.releases("liby", "7.0.0", day=3)
+    old_state = state()
+    small = want(lib.request("GET", "/_test/export"), 200).raw
+    seen = {"old": 0, "new": 0}
+    for delay in [0.005, 0.02, 0.05, 0.1, 0.2, 0.4, 0.8, 1.6]:
+        want(lib.request("POST", "/_test/import", raw=small), 204)
+        answered = []
+
+        def send():
+            try:
+                answered.append(lib.request("POST", "/_test/import", raw=big).status)
+            except Exception:  # noqa: BLE001  cut off by the kill
+                pass
+
+        t = threading.Thread(target=send)
+        t.start()
+        time.sleep(delay)
+        svc.kill()
+        t.join(30)
+        acked = answered == [204]
+        svc.start()
+        got = state()
+        if got == new_state:
+            seen["new"] += 1
+        elif got == old_state:
+            expect(not acked, f"kill after {delay}s: the import had answered 204 but the old state is back")
+            seen["old"] += 1
+        else:
+            raise lib.Failure(f"kill after {delay}s: neither state. old {old_state}, new {new_state}, got {got}")
+    return f"{seen['old']} times old, {seen['new']} times new"
+
+
 if not args.skip_offline:
     @check("R14", "the whole black-box suite on an --internal network (no outbound access)")
     def _():
