@@ -2,7 +2,7 @@
 
     <harness venv python> -B tools/plan_equivalence.py --seeds 1,2,3 [--largest]
 
-Plays world_1 sample quarters in-process (see tools/play.py). On every plan day it computes
+Plays world_2 sample quarters in-process (see tools/play.py). On every plan day it computes
 each policy both ways (cached and reference, both with slots and with 1000 slots) and stops at
 the first difference. Not part of the image.
 """
@@ -22,9 +22,8 @@ def checking(name):
     cached, reference = planner.POLICIES[name], planner.REFERENCES[name]
 
     def policy(state, day, slots):
-        for want in {slots, 1000}:
-            other = "risk" if name == "starting" else "starting"
-            for which in (name, other):
+        for want in {0, 1, slots, 1000}:
+            for which in planner.REFERENCES:
                 got = planner.POLICIES_CACHED[which](state, day, want)
                 ref = planner.REFERENCES[which](state, day, want)
                 if got != ref:
@@ -42,14 +41,14 @@ def main():
     ap.add_argument("--largest", action="store_true")
     a = ap.parse_args()
     planner.POLICIES_CACHED = dict(planner.POLICIES)
-    planner.POLICIES["risk"] = checking("risk")
+    planner.POLICIES[planner.DEFAULT_POLICY] = checking(planner.DEFAULT_POLICY)
     sizes = {}
     if a.largest:
         big = play.world.largest()
         sizes = {k: big[k] for k in ("deployments", "teams", "packages", "advisories")}
         sizes["days"] = big["days"]
     for seed in map(int, a.seeds.split(",")):
-        result = play.play(seed, "risk", sizes)
+        result = play.play(seed, "default", sizes)
         print(f"seed {seed}: loss {result['loss']}, plans identical so far: {checked['plans']}",
               flush=True)
 

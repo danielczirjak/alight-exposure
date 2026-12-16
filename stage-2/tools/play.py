@@ -1,10 +1,10 @@
-"""Play world_1 sample quarters against the service in-process (no HTTP), for planner work.
+"""Play world_2 sample quarters against the service in-process (no HTTP), for planner work.
 
     <harness venv python> tools/play.py --seeds 1,2,3,4,5 --policies starting,default
 
-Uses the simulator `challenges/exposure/test/world_1.py` from the working folder (path in
+Uses the simulator `challenges/exposure/test/world_2.py` from the working folder (path in
 WORLD_DIR or the default below). Prints each quarter's loss per policy, the score of each
-policy against `starting` (held.quarter_score) and the slowest plan. world_1.audit runs on
+policy against `starting` (held.quarter_score) and the slowest plan. world_2.audit runs on
 every quarter. Not part of the image.
 """
 import argparse
@@ -22,7 +22,7 @@ WORLD_DIR = os.environ.get("WORLD_DIR", os.path.join(
 sys.path.insert(0, os.path.abspath(WORLD_DIR))
 
 import held  # noqa: E402
-import world_1 as world  # noqa: E402
+import world_2 as world  # noqa: E402  (stage 2: ecosystems, slots, yanks, freezes)
 from exposure.api import Service  # noqa: E402
 from exposure.planner import DEFAULT_POLICY  # noqa: E402
 
@@ -68,7 +68,7 @@ class Local:
 def play(seed: int, policy: str, sizes: dict) -> dict:
     with tempfile.TemporaryDirectory(dir="/dev/shm" if os.path.isdir("/dev/shm") else None) as d:
         service = Local(policy, d)
-        played = world.World(world.make_quarter(seed, **sizes), service, 1)
+        played = world.World(world.make_quarter(seed, **sizes), service, 2)
         started = time.monotonic()
         result = played.play()
         world.audit(played)
