@@ -132,3 +132,48 @@ def requests_whose_bodies_never_arrive_do_not_hold_up_the_others():
     finally:
         for s in stalled:
             s.close()
+
+
+@check("R31", "R32", "R37", "R43")
+def a_lone_surrogate_anywhere_in_a_body_is_never_a_500():
+    releases("libz", "1.0.0")
+    want(advisory("A0"), 201)
+    s = "a\ud800b"
+    posts = [("/releases", {"package": s, "version": "1.0.0", "day": 0}, FEED),
+             ("/releases", {"package": "libz", "version": s, "day": 0}, FEED),
+             ("/releases", {"package": "libz", "version": "2.0.0", "day": 0, s: 1}, FEED),
+             ("/advisories", adv_body(s), FEED),
+             ("/advisories", adv_body("A1", package=s), FEED),
+             ("/advisories", adv_body("A1", ranges=[rng(s, None)]), FEED),
+             ("/advisories", adv_body("A1", ranges=[{"introduced": None, "fixed": None, s: 1}]), FEED),
+             ("/advisories/A0/exploited", {"day": 0, s: s}, FEED),
+             ("/deployments/d1/scans", {"day": 0, "packages": [{"package": s, "version": "1.0.0"}]}, SCAN),
+             ("/deployments/d1/scans", {"day": 0, "packages": [{"package": "libz", "version": s}]}, SCAN),
+             ("/deployments/d1/changes", {"day": 0, "criticality": s}, OPS),
+             ("/tokens", {"role": s, "token": "n1", "day": 0}, OPS),
+             ("/tokens", {"team_id": s, "token": "n1", "day": 0}, OPS),
+             ("/tokens", {"role": "feed", "token": "\udfff", "day": 0}, OPS),
+             ("/plans", {"day": 0, "slots": s}, OPS)]
+    wrong = []
+    for path, body, tok in posts:
+        r = post(path, body, tok)
+        if (r.status, r.code) != (422, "validation_failed"):
+            wrong.append(f"{path} {json.dumps(body)}: {r!r}")
+
+    def fleet_with(fn):
+        b = fleet()
+        fn(b)
+        return b
+
+    resets = [lambda b: b["teams"][0].update(team_id=s), lambda b: b["teams"][0].update(token=s),
+              lambda b: b["deployments"][0].update(deployment_id=s), lambda b: b["deployments"][0].update(team_id=s),
+              lambda b: b.update(feed_token=s), lambda b: b.update(scanner_token=s), lambda b: b.update(ops_token=s),
+              lambda b: b.update({s: 1})]
+    for fn in resets:
+        body = fleet_with(fn)
+        r = request("POST", "/_test/reset", body)
+        if (r.status, r.code) != (422, "validation_failed"):
+            wrong.append(f"/_test/reset {json.dumps(body)[:200]}: {r!r}")
+            reset()
+    expect(not wrong, "\n      ".join(wrong))
+    want(get("/advisories/A0"), 200, note="state untouched by all of them")

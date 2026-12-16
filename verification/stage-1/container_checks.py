@@ -58,15 +58,15 @@ def free_port():
 
 
 class Service:
-    def __init__(self, suffix):
+    def __init__(self, suffix, image=None, extra_env=()):
         self.name = f"{PREFIX}-{suffix}"
         self.host_port = free_port()
         self.url = f"http://127.0.0.1:{self.host_port}"
         containers.append(self.name)
-        env = [x for kv in args.env for x in ("-e", kv)]
+        env = [x for kv in [*args.env, *extra_env] for x in ("-e", kv)]
         t0 = time.monotonic()
         docker("run", "-d", "--name", self.name, "--cpus", "2", "--memory", "3g", "-e", f"PORT={PORT}", *env,
-               "-p", f"127.0.0.1:{self.host_port}:{PORT}", TAG)
+               "-p", f"127.0.0.1:{self.host_port}:{PORT}", image or TAG)
         self.wait(t0)
 
     def wait(self, t0):
@@ -423,6 +423,71 @@ def _():
             raise lib.Failure(f"kill at +{offset}s ({label}): neither state. old {old_state}, new {new_state}, got {got}")
     expect(seen["unanswered, old"] and seen["answered, new"] + seen["unanswered, new"], f"the sweep never produced both outcomes: {seen}")
     return ", ".join(f"{v} x {k}" for k, v in seen.items())
+
+
+@check("R88,R87", "an export imports into a second, independent build of the same folder")
+def _():
+    tag2 = TAG + "-rebuild"
+    docker("build", "--no-cache", "-t", tag2, str(stage), timeout=900)
+    other = None
+    try:
+        other = Service("rebuild", image=tag2)
+        want(lib.request("POST", "/_test/import", exported["doc"]), 204)
+        eq(view(), exported["view"], "reads in the container of the second build")
+    finally:
+        lib.BASE_URL = svc.url
+        docker("rm", "-f", "-v", f"{PREFIX}-rebuild", ok=False)
+        docker("image", "rm", "-f", tag2, ok=False)
+
+
+@check("R90", "section 14 is selected by EXPOSURE_PLANNER=starting and by nothing a client sends")
+def _():
+    # 1.2.0 is the oldest release outside A1's range, so section 14 must pick it; 2.0.0 is newer and also closes it.
+    def world():
+        lib.reset()
+        lib.releases("libz", "1.0.0", "1.2.0", "2.0.0")
+        want(lib.advisory("A1"), 201)
+        want(lib.scan("d1", {"libz": "1.0.0"}), 200)
+
+    def upgrades(path="/plans", headers=None):
+        r = lib.request("POST", path, {"day": 1, "slots": 5}, token=OPS, key=lib.newkey(), headers=headers or {})
+        return want(r, 201).json["plan"]["upgrades"]
+
+    world()
+    default = upgrades()
+    for label, path, headers in [("query planner=starting", "/plans?planner=starting", None),
+                                 ("query EXPOSURE_PLANNER=starting", "/plans?EXPOSURE_PLANNER=starting", None),
+                                 ("header X-Planner", "/plans", {"X-Planner": "starting"}),
+                                 ("header Exposure-Planner", "/plans", {"Exposure-Planner": "starting"}),
+                                 ("header EXPOSURE_PLANNER", "/plans", {"EXPOSURE_PLANNER": "starting"})]:
+        world()
+        eq(upgrades(path, headers), default, f"{label} changed the plan")
+    world()
+    for field in ["planner", "policy", "EXPOSURE_PLANNER"]:
+        want(lib.post("/plans", {"day": 1, "slots": 5, field: "starting"}), 422, "validation_failed", f"body field {field}")
+    notes = [f"default picks {[u['version'] for u in default]}"]
+    for value in ["starting", "no-such-planner"]:
+        name = f"{PREFIX}-planner"
+        containers.append(name)
+        other = None
+        try:
+            try:
+                other = Service("planner", extra_env=[f"EXPOSURE_PLANNER={value}"])
+            except lib.Failure as e:
+                st = docker("inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", name, ok=False).stdout.split()
+                expect(value != "starting" and st[:1] == ["exited"] and st[1] != "0", f"EXPOSURE_PLANNER={value}: {e}")
+                notes.append(f"{value}: refuses to start (exit {st[1]})")
+                continue
+            world()
+            got = upgrades()
+            if value == "starting":
+                eq(got, [{"deployment_id": "d1", "package": "libz", "version": "1.2.0"}], "EXPOSURE_PLANNER=starting must give the section 14 plan")
+                expect(default != got, "the default planner gives the same plan as section 14 here; cannot tell the default is the better planner")
+            notes.append(f"{value}: picks {[u['version'] for u in got]}")
+        finally:
+            lib.BASE_URL = svc.url
+            docker("rm", "-f", "-v", name, ok=False)
+    return "; ".join(notes)
 
 
 if not args.skip_offline:

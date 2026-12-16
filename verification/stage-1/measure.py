@@ -21,7 +21,7 @@ sys.path.insert(0, str(here))
 sys.path.append(str(here.parents[3] / "starfield-buildathon-2026" / "challenges" / "exposure" / "test"))
 import lib  # noqa: E402
 from model import Model  # noqa: E402
-from world_1 import make_quarter  # noqa: E402
+from world_1 import largest, make_quarter  # noqa: E402
 
 
 class Broken(Exception):
@@ -121,13 +121,14 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--candidate", help="omit to check only the baseline: R90 and R3-R7 on every plan")
 ap.add_argument("--baseline", required=True)
 ap.add_argument("--seeds", default="1,2,3,4,5")
+ap.add_argument("--largest", action="store_true", help="play quarters at the full data volume: 300 deployments, 600 advisories, 180 days")
 a = ap.parse_args()
 
 bad = False
 tot_c = tot_b = 0
 print(f"{'seed':>6} {'baseline loss':>15} {'candidate loss':>15} {'change':>8}  plans  slowest request (b / c)")
 for seed in [int(x) for x in a.seeds.split(",")]:
-    quarter = make_quarter(seed)
+    quarter = make_quarter(seed, **(largest() if a.largest else {}))
     t0 = time.monotonic()
     b = play(a.baseline, quarter, compare_policy=True)
     c = play(a.candidate, quarter, compare_policy=False) if a.candidate else None

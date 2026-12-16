@@ -9,6 +9,7 @@ Python 3, standard library only (`measure.py` also needs the shared harness venv
 | Image: build, `$PORT`, startup, SIGKILL + restart, import into a second container, no outbound network | `python3 container_checks.py ../../stage-1` | R12-R15, R17, R84, R87 |
 | Full data volume, 50 in flight, 1 s / 10 s limits (run alone on the machine) | `BASE_URL=... python3 scale.py` and `BASE_URL=... python3 scale.py --worst` | R16 |
 | Several `slots` 1000 plans in flight at once at the worst shape (run alone) | `BASE_URL=... python3 plans_in_flight.py` | R16 |
+| 50 summaries and 50 exports in flight at the worst shape (run alone) | `BASE_URL=... python3 burst.py` | R16 |
 | Planner against the §14 baseline on `world_1.make_quarter` quarters | `../../../../starfield-buildathon-2026/.venv/bin/python -B measure.py --candidate URL --baseline URL --seeds 1,2,3,4,5` | R89, R90 |
 
 Every check resets the service it talks to. `selftest/stub.py` is a throwaway HTTP front for `model.py`, used

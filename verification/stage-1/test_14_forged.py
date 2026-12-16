@@ -151,3 +151,60 @@ def a_single_field_edit_is_refused_even_with_the_digest_recomputed():
             want(request("POST", "/_test/import", raw=raw), 204, note="restore after an accepted edit")
     expect(not wrong, f"{len(wrong)} of {len(list(single_field_edits()))} single-field edits were not refused:\n      " + "\n      ".join(wrong))
     want(request("POST", "/_test/import", raw=raw), 204, note="control: the unedited export still imports")
+
+
+def leaves(node, path=()):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from leaves(v, path + (k,))
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            yield from leaves(v, path + (i,))
+    else:
+        yield path, node
+
+
+def another(value):
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, int):
+        return value + 1
+    if value is None:
+        return 0
+    return value + "x" if isinstance(value, str) else value + 1
+
+
+@check("R88")
+def every_single_leaf_of_an_export_edited_with_the_digest_recomputed_is_refused():
+    # Not tied to section names: every scalar anywhere in the exported state is changed, one at a time.
+    releases("libz", "1.0.0", "1.1.0", "1.2.0", day=1)
+    want(advisory("A1", day=2), 201)
+    want(advisory("A2", ranges=[rng(None, "1.1.0")], severity=95, day=2), 201)
+    want(scan("d1", {"libz": "1.0.0"}, day=4), 200)
+    want(scan("d3", {"libz": "1.2.0"}, day=4), 200)
+    want(scan("d2", {"libz": "9.9.9"}, day=4), 409, "unknown_release")
+    want(change("d1", day=5, criticality=5, windows=[0, 1, 4]), 200)
+    want(exploited("A1", day=6), 200)
+    want(rotate("feed-2", day=6, role="feed"), 200)
+    want(rotate("team1-2", day=6, team_id="t1"), 200)
+    want(rotate("x", day=6, team_id="ghost"), 404, "not_found")
+    want(plan(7, 3), 201)
+    raw = want(request("GET", "/_test/export"), 200).raw
+    doc = json.loads(raw)
+    digest = next((f for f in schemes() if "state" in doc and f(doc["state"]) == doc.get("digest")), None)
+    expect(digest is not None, "cannot recompute the export's digest from the document; this check needs a new way to build a validly digested forgery")
+    wrong, n = [], 0
+    for path, value in list(leaves(doc["state"])):
+        bad = copy.deepcopy(doc)
+        o = bad["state"]
+        for p in path[:-1]:
+            o = o[p]
+        o[path[-1]] = another(value)
+        bad["digest"] = digest(bad["state"])
+        n += 1
+        r = request("POST", "/_test/import", bad)
+        if (r.status, r.code) != (422, "validation_failed"):
+            wrong.append(f"{'/'.join(map(str, path))}: {value!r} -> {o[path[-1]]!r}: {r!r}")
+            want(request("POST", "/_test/import", raw=raw), 204, note="restore after an accepted edit")
+    expect(n > 100, f"only {n} leaves found; the sweep proves too little")
+    expect(not wrong, f"{len(wrong)} of {n} single-leaf edits were not refused; first 15:\n      " + "\n      ".join(wrong[:15]))
