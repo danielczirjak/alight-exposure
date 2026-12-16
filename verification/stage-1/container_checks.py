@@ -26,6 +26,7 @@ ap.add_argument("stage_dir")
 ap.add_argument("--skip-offline", action="store_true")
 ap.add_argument("--rounds", type=int, default=3)
 ap.add_argument("--env", action="append", default=[])
+ap.add_argument("--only", default="", help="after build and start, run only the checks whose name contains this")
 args = ap.parse_args()
 
 TAG = f"verifier-stage1-{os.getpid()}"
@@ -98,8 +99,13 @@ class Service:
 results = []
 
 
+SETUP = ("stage folder has", "docker build", "starts on a non-default")
+
+
 def check(tags, name):
     def deco(fn):
+        if args.only and args.only not in name and not name.startswith(SETUP):
+            return fn
         t0 = time.monotonic()
         try:
             note = fn() or ""
@@ -363,27 +369,44 @@ def _():
     old_state = (3, 1, [200, 200, 404, 404, 404])
     new_state = (0, 0, [404, 404, 200, 200, 200])
     seen = {"unanswered, old": 0, "unanswered, new": 0, "answered, new": 0}
-    # The whole body but its last byte is delivered first. `docker kill` is then launched, and the last
-    # byte follows after `offset`, so the sweep puts the kill before, inside and after the reset's work.
-    for offset in [None, 0.0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10, 0.13, 0.17, 0.25, 0.60]:
+    # The whole body but its last byte is delivered first, so the reset's work starts with that byte.
+    # A negative offset launches `docker kill` that long *before* the last byte; a positive one sends the
+    # last byte first and launches the kill that long *after* it. `docker kill` itself takes over 100 ms,
+    # so the sweep runs from well before the work to well after the commit. None: the byte is never sent.
+    for offset in [None, -0.15, -0.12, -0.09, -0.06, -0.03, 0.0, 0.01, 0.02, 0.03, 0.05, 0.08, 0.12, 0.30]:
         old_world()
         eq(state(), old_state, "setup")
         s = socket.create_connection(("127.0.0.1", svc.host_port), timeout=20)
         s.sendall(head + big[:-1])
         time.sleep(0.6)
         answer = b""
-        killer = subprocess.Popen(["docker", "kill", "-s", "KILL", svc.name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if offset is None:
-            killer.wait(30)           # killed with the last byte never sent
-        else:
-            time.sleep(offset)
-            try:
+
+        def kill():
+            return subprocess.Popen(["docker", "kill", "-s", "KILL", svc.name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        killer = None
+        try:
+            if offset is None:
+                killer = kill()
+                killer.wait(30)
+            elif offset < 0:
+                killer = kill()
+                time.sleep(-offset)
                 s.sendall(big[-1:])
+            else:
+                s.sendall(big[-1:])
+                time.sleep(offset)
+        except OSError:
+            pass
+        if killer is None:
+            killer = kill()
+        killer.wait(30)
+        if offset is not None:
+            try:                      # whatever the service managed to answer before it died
                 while chunk := s.recv(4096):
                     answer += chunk
             except OSError:
                 pass
-            killer.wait(30)
         s.close()
         acked = answer.startswith(b"HTTP/1.1 204") or answer.startswith(b"HTTP/1.0 204")
         expect(acked or not answer.startswith(b"HTTP/"), f"unexpected answer to the reset: {answer[:300]!r}")
