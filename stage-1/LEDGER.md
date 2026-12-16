@@ -4,7 +4,9 @@ Source: `starfield-buildathon-2026/challenges/exposure/spec/stage-1.md` (cited a
 Owner: the seat that delivers the line. B = builder, V = verifier (checks), R = reviewer, A = auditor, L = lead.
 States: open, built, verified, rejected.
 WI-1 at 01d590a: verified by verifier (run.py 244/246, container_checks 10/10, §14 450/450 plans, scale --worst) and reviewer (harness stage 1 pass, run.py 164/164, two world_1 quarters audited, kill+restart). Rejected: R16 (50 exports in flight 1.83 s; one slots=1000 plan 1.07 s), R31 (stdlib HTML error pages), R32/R37/R43 (lone surrogate gives 500), R86 (no scan/change/grant records in export), R88 (10 of 11 single-field edits accepted with recomputed digest). Fixes owed by builder before WI-2.
+cffffcc (WI-2 + fixes): verifier accepts R3–R7, R32, R37, R43, R73–R77, R86–R90 (R89: loss −51.4% vs §14 over seeds 1–5 and 101–105, every seed lower); rejects R31 (HTML on other methods, long headers/URLs) and R16 (50 exports in flight up to 8.6 s). Reviewer partial recheck pending.
 Gap question 1 (auditor, on afb77f6): 20 unexercised requirements opened as R92–R111; R91 needs an attestation, not a check.
+Gap question 2 (verifier, on 6c3895f): five more opened as R112–R116. R106 failed on cffffcc (non-ASCII and newline tokens answered 200 but could not authenticate); ruled: UTF-8 header tokens must work, header-unsafe tokens on POST /tokens are 422, reset unchanged.
 Revision 2 (auditor second reading): R10, R16, R17, R18, R30, R35, R43, R44, R68, R71, R87–R90 restated, R91 added. Interpretation I2 corrected: a body-id 404 (unknown team) comes after the key step and is remembered. I7: integrity over canonical parsed JSON. A line is verified only with check evidence from V or R, never from the builder alone.
 
 Work items: WI-1 = complete service per §1–§13 with the §14 starting policy as planner (B).
@@ -44,18 +46,18 @@ Independent checks written from the spec (V). Review of each committed revision 
 | R29 | §3 | Ordering by names/ids is plain character-by-character string comparison | B | verified |
 | R30 | §4 | GET /health returns 200 with JSON body {"status":"ok"} once ready, no token needed (the harness counts a start as healthy only with that body) | B | verified |
 | R31 | §4 | Every error is `{"error":{"code","message"}}` with the status the spec gives | B | rejected |
-| R32 | §4 | Malformed body, missing field, wrong type (booleans and floats are not integers), out-of-range value: 422 validation_failed | B | rejected |
+| R32 | §4 | Malformed body, missing field, wrong type (booleans and floats are not integers), out-of-range value: 422 validation_failed | B | verified |
 | R33 | §4 | An unnamed field in the body or in any nested object: 422 | B | verified |
 | R34 | §4 | Unknown id in a path: 404 not_found | B | verified |
 | R35 | §4 | Check order: token (401), permission (403), path ids (404), body (422), repeated key (§12), stale_time (409), then state (404 unknown team in a body, 409s). Ids in a body or query are state, not path: GET /exposures answers 422 for a bad limit/after before 404 for an unknown deployment_id | B | verified |
 | R36 | §4 | POST /_test/reset (no token) replaces all state with the body and returns 204 | B | verified |
-| R37 | §4 | Reset validation: ids and tokens unique non-empty strings (tokens unique across all callers), criticality integer 1–5, windows non-empty distinct integers 0–6, every team_id a listed team, no unnamed fields; invalid body is 422 and changes nothing | B | rejected |
+| R37 | §4 | Reset validation: ids and tokens unique non-empty strings (tokens unique across all callers), criticality integer 1–5, windows non-empty distinct integers 0–6, every team_id a listed team, no unnamed fields; invalid body is 422 and changes nothing | B | verified |
 | R38 | §4 | After reset: highest day 0, no releases, advisories, scans, plans, rotated tokens or remembered retries | B | verified |
 | R39 | §5 | Every endpoint except /health and /_test/* needs `Authorization: Bearer <token>`; missing or unknown token is 401 unauthenticated | B | verified |
 | R40 | §5 | Known token not allowed for the call: 403 forbidden | B | verified |
 | R41 | §5 | Permissions: feed = releases, advisories, exploited; scanner = scans; team = its own deployments and their exposures; ops = plans, changes, tokens, read every deployment, exposure, advisory and the summary | B | verified |
 | R42 | §5 | Another team's deployment is 404 to a team (GET deployment and the exposures filter) | B | verified |
-| R43 | §5 | POST /tokens (ops): body has `token` (non-empty string, else 422), `day` and exactly one of `role` (`feed` or `scanner`) and `team_id`; anything else 422 | B | rejected |
+| R43 | §5 | POST /tokens (ops): body has `token` (non-empty string, else 422), `day` and exactly one of `role` (`feed` or `scanner`) and `team_id`; anything else 422 | B | verified |
 | R44 | §5 | Unknown team in POST /tokens: 404 not_found, decided after the key step and stale_time, and remembered for retries like any refusal | B | verified |
 | R45 | §5 | A token any caller holds or has ever held (reset tokens, ops token, rotated-out tokens): 409 token_taken | B | verified |
 | R46 | §5 | After rotation the old token is unknown (401) and the new one acts as that caller; 200 answer `{"token":{"team_id" or "role", "day"}}` never repeats the token | B | verified |
@@ -98,10 +100,10 @@ Independent checks written from the spec (V). Review of each committed revision 
 | R83 | §12 | A repeat is recognised before stale_time | B | verified |
 | R84 | §12 | Repeats are recognised after a restart, including a kill | B | verified |
 | R85 | §12 | Concurrent requests with the same key execute once | B | verified |
-| R86 | §13 | GET /_test/export returns a document holding teams, deployments, tokens, releases, advisories, scans, changes, new tokens, exposures, plans, highest day and completed responses | B | rejected |
+| R86 | §13 | GET /_test/export returns a document holding teams, deployments, tokens, releases, advisories, scans, changes, new tokens, exposures, plans, highest day and completed responses | B | verified |
 | R87 | §13 | POST /_test/import replaces all state with the document (204): keys, tokens, token history, exposures and plans the importer had and the document lacks are gone; afterwards behaves exactly as the exporter would. Reset and import are atomic and durable across a kill | B | verified |
-| R88 | §13 | Import of a document the service did not produce (tampered, foreign, malformed): 422, nothing changes. A keyless seal over canonical parsed content (re-serialised JSON still imports; any build of the folder imports it), plus invariant cross-checks strong enough that any single-field edit is refused even with the seal recomputed (current records vs scan/change records vs remembered answers). Known limit: a fully consistent rewrite with a recomputed seal cannot be told apart without a secret, and a secret would break cross-build import | B | rejected |
-| R89 | §11/§14 | Planner beats the §14 starting policy on quarter loss on sample quarters; the R3–R7 oracle holds on every plan of every sample quarter played | B | open |
+| R88 | §13 | Import of a document the service did not produce (tampered, foreign, malformed): 422, nothing changes. A keyless seal over canonical parsed content (re-serialised JSON still imports; any build of the folder imports it), plus invariant cross-checks strong enough that any single-field edit is refused even with the seal recomputed (current records vs scan/change records vs remembered answers). Known limit: a fully consistent rewrite with a recomputed seal cannot be told apart without a secret, and a secret would break cross-build import | B | verified |
+| R89 | §11/§14 | Planner beats the §14 starting policy on quarter loss on sample quarters; the R3–R7 oracle holds on every plan of every sample quarter played | B | verified |
 | R90 | §14 | Starting policy implemented exactly as written and selectable only by environment variable (no endpoint, body field or header); the better planner is the default | B | verified |
 | R91 | §0 | No source code, API documentation or schemas from existing products in this domain are used | B | verified |
 | R92 | §13 | After an import and after a kill, restored state drives new work exactly as the exporter's would: a publication opens on a restored scan, a scan opens and closes on a restored advisory, and a plan for a new day equals the exporter's and passes R3–R7 | V | open |
@@ -124,3 +126,8 @@ Independent checks written from the spec (V). Review of each committed revision 
 | R109 | §13 | A forgery that edits only a remembered response (status, body, caller or key) with the digest recomputed is 422 | V | open |
 | R110 | §13 | After a refused import, tokens, token history, keys and plans are unchanged, as well as summary, exposures and deployments | V | open |
 | R111 | §2 | RUN.md's command, executed as written in a clean environment, builds and starts the service | A | open |
+| R112 | §2 | A GET or write sent while a full-size import or reset is running still answers within its own 1 s limit | V | open |
+| R113 | §2 | 50 scans in flight, each opening or closing about 600 exposures, all answer within 1 s | V | open |
+| R114 | §2 | Memory stays under 3 GiB with 50 exports in flight and writes between them (several live export documents) | V | open |
+| R115 | §2 | A kill during recovery (the restart after a kill) still leaves every answered response true | V | open |
+| R116 | §12 | Idempotency-Key length 1–200 counts characters, not bytes: 200 non-ASCII characters accepted, 201 refused | V | open |
