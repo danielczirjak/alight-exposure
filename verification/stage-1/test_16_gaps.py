@@ -303,59 +303,65 @@ def a_huge_day_survives_export_and_import():
 
 
 def _acts_as_feed(token, version):
+    """None if a client that sends `token` as UTF-8 in the Authorization header is the feed, else what it got."""
     u = urlsplit(lib.BASE_URL)
-    seen = []
-    for enc in ["utf-8", "latin-1"]:
-        try:
-            value = b"Bearer " + token.encode(enc)
-        except UnicodeEncodeError:
-            continue
-        c = http.client.HTTPConnection(u.hostname, u.port, timeout=5)
-        c.putrequest("POST", "/releases")
+    c = http.client.HTTPConnection(u.hostname, u.port, timeout=5)
+    try:
         body = json.dumps({"package": "libz", "version": version, "day": 0}).encode()
-        for k, v in [("Content-Length", str(len(body))), ("Idempotency-Key", newkey())]:
-            c.putheader(k, v)
-        try:
-            if b"\n" in value:
-                seen.append("cannot be written in a header")
-                continue
-            c.putheader("Authorization", value)
-            c.endheaders(body)
-            status = c.getresponse().status
-        finally:
-            c.close()
-        if status == 201:
-            return None
-        seen.append(f"{status} when sent as {enc}")
-    return "; ".join(seen)
+        c.putrequest("POST", "/releases")
+        c.putheader("Content-Length", str(len(body)))
+        c.putheader("Idempotency-Key", newkey())
+        c.putheader("Authorization", b"Bearer " + token.encode("utf-8"))
+        c.endheaders(body)
+        r = c.getresponse()
+        data = r.read()
+        return None if r.status == 201 else f"{r.status} {data[:200].decode('utf-8', 'replace')}"
+    finally:
+        c.close()
 
 
-def _rotations(tokens):
+@check("R106", "R46")
+def tokens_with_spaces_symbols_and_non_ascii_are_taken_and_authenticate():
+    """§5 "From then on the caller's old token is unknown and the new one acts as that caller." Lead's ruling: non-ASCII is accepted and authenticates sent as UTF-8."""
     wrong = []
-    for i, token in enumerate(tokens):
+    for i, token in enumerate(["a b+/=", "two  spaces", "t\u00f6k\u00e9n", "\u9375", "\U0001f511-key"]):
         reset()
         r = rotate(token, role="feed")
-        if r.status == 422 and r.code == "validation_failed":
-            continue
         if r.status != 200:
-            wrong.append(f"{token!r}: expected 200 or 422, got {r!r}")
+            wrong.append(f"{token!r}: expected 200, got {r!r}")
             continue
         problem = _acts_as_feed(token, f"1.0.{i}")
         if problem:
-            wrong.append(f"{token!r}: the rotation answered 200, but the token does not authenticate ({problem})")
+            wrong.append(f"{token!r}: the rotation answered 200, but the token sent as UTF-8 got {problem}")
     expect(not wrong, "\n      ".join(wrong))
 
 
-@check("R106", "R46")
-def tokens_with_spaces_symbols_and_non_ascii_authenticate():
-    """§5 "From then on the caller's old token is unknown and the new one acts as that caller." """
-    _rotations(["a b+/=", "tökén", "two  spaces", "鍵"])
+@check("R106", "R43", "R35")
+def a_token_no_header_can_carry_is_422():
+    """§5 "the new one acts as that caller". Lead's ruling: control characters (below 0x20, and 0x7F) and leading or trailing whitespace are 422 validation_failed."""
+    wrong = []
+    for token in ["line\nbreak", "cr\rhere", "nul\x00here", "unit\x1fhere", "del\x7fhere", "tab\tinside", "trailing ", " leading", "trailing\t", "\tleading", " "]:
+        reset()
+        releases("libz", "0.0.1", day=5)
+        for day, note in [(5, ""), (1, " (stale day: the body is checked first)")]:
+            r = rotate(token, day=day, role="feed")
+            if (r.status, r.code) != (422, "validation_failed"):
+                wrong.append(f"{token!r}{note}: expected 422 validation_failed, got {r!r}")
+                break
+        else:
+            r = release("libz", "0.0.2", day=5)
+            if r.status != 201:
+                wrong.append(f"{token!r}: refused, but the feed's old token stopped working: {r!r}")
+    expect(not wrong, "\n      ".join(wrong))
 
 
-@check("R106", "R46")
-def a_token_no_header_can_carry_is_not_answered_with_200():
-    """§5 "the new one acts as that caller": HTTP trims a header value and cannot carry a newline, so a 200 here locks the caller out."""
-    _rotations(["trailing ", "trailing\t", "line\nbreak"])
+@check("R106", "R37")
+def reset_takes_any_unique_non_empty_token():
+    """§4 "Ids and tokens are unique non-empty strings." Lead's ruling: the POST /tokens restrictions do not apply to reset."""
+    for token in ["trailing ", "tab\tinside", "t\u00f6k\u00e9n"]:
+        body = fleet()
+        body["teams"][1]["token"] = token
+        want(request("POST", "/_test/reset", body), 204, note=f"reset with team token {token!r}")
 
 
 @check("R107", "R28", "R37")
@@ -509,3 +515,36 @@ def a_refused_import_changes_no_token_key_or_plan():
     want(plan(9, 1), 201, note="the refused documents' plan for day 9 did not arrive")
     want(release("libq", "1.0.0", day=9, token="feed-2", key="other-key"), 201, note="nor did their release or their key")
     want(rotate("other-feed", day=9, role="feed"), 200, note="nor did their token history")
+
+
+@check("R116", "R79")
+def idempotency_key_length_is_counted_in_characters():
+    """§12 "require an Idempotency-Key header of 1 to 200 characters; a missing or invalid one is 422 validation_failed." """
+    u = urlsplit(lib.BASE_URL)
+
+    def send(key, version):
+        c = http.client.HTTPConnection(u.hostname, u.port, timeout=5)
+        try:
+            body = json.dumps({"package": "libz", "version": version, "day": 0}).encode()
+            c.putrequest("POST", "/releases")
+            c.putheader("Content-Length", str(len(body)))
+            c.putheader("Authorization", "Bearer " + FEED)
+            c.putheader("Idempotency-Key", key.encode("utf-8"))
+            c.endheaders(body)
+            r = c.getresponse()
+            return r.status, json.loads(r.read())
+        finally:
+            c.close()
+
+    wrong = []
+    for i, ch in enumerate(["é", "鍵", "\U0001f511"]):
+        size = len(ch.encode())
+        status, first = send(ch * 200, f"1.{i}.0")
+        if status != 201:
+            wrong.append(f"200 x {ch!r} ({200 * size} bytes as UTF-8): expected 201, got {status} {first}")
+        elif send(ch * 200, f"1.{i}.0") != (201, first):
+            wrong.append(f"200 x {ch!r}: accepted, but the repeat is not the first response again")
+        status, resp = send(ch * 201, f"2.{i}.0")
+        if status != 422 or resp.get("error", {}).get("code") != "validation_failed":
+            wrong.append(f"201 x {ch!r}: expected 422 validation_failed, got {status} {resp}")
+    expect(not wrong, "\n      ".join(wrong))
