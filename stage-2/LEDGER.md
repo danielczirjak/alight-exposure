@@ -1,0 +1,51 @@
+# Stage 2 requirements ledger
+
+Source: `starfield-buildathon-2026/challenges/exposure/spec/stage-2.md` (sections cited by name; §n means stage-1.md).
+Owner: B = builder, V = verifier (checks), R = reviewer, A = auditor, L = lead.
+States: open, built, verified, rejected. A line is verified only with check evidence from V or R.
+stage-2/ starts as a copy of the final stage-1/ (46d5a61), without stage-1/LEDGER.md. stage-1/ is frozen.
+
+Work items: WI-3 = copy forward, then ecosystems, versions, slots, yanks, freezes, stage-1 import and the stage-2 starting policy (B).
+WI-4 = dashboard (B). WI-5 = planner beating the stage-2 starting policy with shared slots (B).
+
+| # | Section | Requirement | Owner | State |
+|---|---|---|---|---|
+| T1 | intro | Every stage-1 requirement (stage-1 ledger R1–R117) still holds, with "package" meaning a package in its ecosystem; the stage-1 suite still passes against stage-2/ | B | open |
+| T2 | Ecosystems | Every package belongs to one ecosystem: plain, wren, heron or crane. A package is ecosystem + name: `wren libz` and `crane libz` are two packages with their own releases and advisories; a deployment may run both | B | open |
+| T3 | Ecosystems | A release, an advisory and each scan entry may carry `ecosystem`; without it the package is plain; any other value (other string, null, wrong type) is 422 | B | open |
+| T4 | Ecosystems | Every record that names a package carries its ecosystem beside it, plain included: release, advisory, deployment packages, exposure, plan upgrade, yank | B | open |
+| T5 | Ecosystems | A deployment's packages are ordered by ecosystem name, then package name, as strings | B | open |
+| T6 | Ecosystems | GET /exposures takes optional `ecosystem` (only that ecosystem's exposures); any other value is 422, checked with limit/after before a 404 for deployment_id | B | open |
+| T7 | Ecosystems | A scan listing the same ecosystem+package twice is 422; the same name in two ecosystems is allowed | B | open |
+| T8 | Versions | Where a version is expected (release, range bound, scan entry, yank), text that is not a version of the package's ecosystem, or is longer than 64 characters, is 422. A range's bounds are in its advisory's ecosystem | B | open |
+| T9 | Versions | Two versions are the same version when neither is older; every rule uses this order. Re-releasing a same version written differently is 409 already_released; a scan of a same version written differently is not unknown_release; a range whose introduced is not older than fixed (by order) is 422 | B | open |
+| T10 | Versions | Records keep version text as written by the request that gave it: release as released, ranges as published, deployment packages and exposure version as the latest scan wrote them, upgrades as the plan wrote them | B | open |
+| T11 | Versions | A number is a non-negative decimal integer of at most 9 digits with no leading zero (0 allowed) wherever the text says "number" | B | open |
+| T12 | plain | plain versions as stage-1 §3 | B | open |
+| T13 | wren | Syntax MAJOR.MINOR.PATCH[-pre][+build]; pre and build are dot-separated identifiers of [0-9A-Za-z-]+; a numeric pre-release identifier must be a number (no leading zero, at most 9 digits) | B | open |
+| T14 | wren | Order: core numerically; no pre-release newer than with; pre-release identifiers left to right (numeric as numbers, alphanumeric as strings, numeric newer than alphanumeric, shorter prefix older); build metadata ignored (1.0.0+a is the same version as 1.0.0+b) | B | open |
+| T15 | heron | Syntax [epoch!]release[suffix]: epoch a number; release 1–5 numbers separated by dots; at most one suffix: aN, bN, rcN, .postN or .devN (N a number); nothing else | B | open |
+| T16 | heron | Order: epoch; release component-wise, shorter padded with zeros (2.0 same as 2.0.0); suffix .dev < a < b < rc < none < .post; same kind by number | B | open |
+| T17 | crane | Syntax [epoch:]upstream[-revision]: epoch a number; upstream starts with a digit; upstream and revision use [0-9A-Za-z.+~]; digit runs at most 9 digits, leading zeros allowed; no revision means revision 0 | B | open |
+| T18 | crane | Order: epoch, upstream, revision; each part split into alternating non-digit/digit runs; digit runs as numbers (empty = 0); non-digit runs character by character with ~ < end of run < letters < . < +, letters as strings | B | open |
+| T19 | Plans | Upgrades of one wren/heron/crane package to the same version share one slot across deployments; each plain upgrade takes its own slot; at most `slots` slots, at most one upgrade per deployment and package | B | open |
+| T20 | Plans | Fewer than `slots` slots used only when no further upgrade allowed by rule 3 would close an open exposure | B | open |
+| T21 | Yanks | POST /yanks (feed) {ecosystem?, package, version, day} → 200 {"yank":{ecosystem, package, version as released, day}}; unreleased version 409 unknown_release; already yanked 409 already_yanked; Idempotency-Key as §12; validation, check order and stale_time as stage 1 | B | open |
+| T22 | Yanks | From the yank on, no plan upgrades to the yanked release; a scan may still report a yanked release | B | open |
+| T23 | Freezes | POST /freezes (team for own deployments, ops) {deployment_id, from, until, day} → 201 {"freeze":{...}}; from >= day and until >= from else 422; unknown or another team's deployment 404 (a body id: decided at the state step and remembered); Idempotency-Key as §12 | B | open |
+| T24 | Freezes | A deployment is frozen every day from `from` to `until` of each freeze; a plan on a frozen day has no upgrade of it, whatever its windows | B | open |
+| T25 | Upgrades | POST /_test/import accepts a document exported by the stage-1 service (stage-1/ at 46d5a61): every package plain, the quarter continues where the export left it, and every response completed before the export is repeated exactly as it was (stage-1 shape) | B | open |
+| T26 | Upgrades | Stage-2 export/import round-trips everything stage 2 adds (ecosystems, version texts, yanks, freezes) and still refuses documents the service did not produce, including single-field edits with a recomputed seal | B | open |
+| T27 | Dashboard | GET /dashboard serves a page with no token, from the service itself, loading nothing from any other host | B | open |
+| T28 | Dashboard | dashboard-token text input; dashboard-open reads the fleet with that token and shows it; dashboard-refresh reads it again keeping token and ecosystem filter | B | open |
+| T29 | Dashboard | dashboard-error is visible with a message when the token is not the ops token (a team, feed or scanner token, an unknown token), with no part of the fleet shown; absent or hidden otherwise | B | open |
+| T30 | Dashboard | summary-day, summary-open-exposures, summary-overdue, summary-exploited-open, summary-risk show the five GET /summary fields as plain decimal integers, exact for any size (days beyond 2^53) | B | open |
+| T31 | Dashboard | exposures-ecosystem is a select with five options, values "", plain, wren, heron, crane; choosing one shows the matching exposures | B | open |
+| T32 | Dashboard | exposures container: its children are the rows of the first 50 exposures of GET /exposures in the chosen ecosystem, in that order | B | open |
+| T33 | Dashboard | Row exposure-{deployment_id}/{advisory_id} with -package ("heron libz"), -version (the exposure's version text), -due (fix_by as plain decimal integer), -state (exploited, else overdue, else open) | B | open |
+| T34 | Dashboard | Before dashboard-open succeeds, no summary-* or exposure-* element is visible | B | open |
+| T35 | Dashboard | App quality (rubric): coherent, presentation-ready, responsive layout, clear loading, empty and error states, maintainable code | B | open |
+| T36 | Starting policy | Stage-2 starting policy implemented exactly: §14 with ecosystems, ecosystem order, slots counted as in Plans, no frozen deployment, no yanked release; target = oldest version that closes the exposure and keeps the plan within `slots` slots; an exposure no such version closes is passed over and the walk continues to the end; the upgrade names the release as released. Selectable only by EXPOSURE_PLANNER=starting | B | open |
+| T37 | Starting policy | The default planner beats the stage-2 starting policy on world_2 sample quarters, with rules 3/4 (slots, freezes, yanks) holding on every plan | B | open |
+| T38 | §2 | Every request within 1 s at the full volume with stage-2 shapes (64-character versions, four ecosystems, shared slots, many freezes and yanks), 50 in flight | B | open |
+| T39 | §12 | POST /yanks and POST /freezes join the remembered set: replay, key reuse, before stale_time, across restarts and imports | B | open |
