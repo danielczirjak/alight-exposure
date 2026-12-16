@@ -4,6 +4,7 @@ Source: `starfield-buildathon-2026/challenges/exposure/spec/stage-2.md` (section
 Owner: B = builder, V = verifier (checks), R = reviewer, A = auditor, L = lead.
 States: open, built, verified, rejected. A line is verified only with check evidence from V or R.
 stage-2/ starts as a copy of the final stage-1/ (46d5a61), without stage-1/LEDGER.md. stage-1/ is frozen.
+Gap question (auditor, on 763afac): 17 unexercised requirements opened as T43–T59.
 327a380 (WI-3+WI-4+crane fix), reviewer: T9/T18 cleared (0 crane differences on 404,550 pairs); dashboard T27–T33, T35, T42 accepted in Chromium (plus verifier dashboard_checks 31/31); harness stage 1 8/8, stage 2 12/12. Rejected: T34 (Refresh before any Open shows the fleet), T25/T26 (a version-2 document with an added era-1 row carrying ecosystem, a heron release, a yank or a freeze imports: era-1 rows are not held to stage-1 requests).
 WI-3 at 22e360e (verifier, checks c2e2be8): accepted T1–T8, T10–T17, T19–T26, T36, T38–T41 and the format-3 replay condition (T38: 9,000-upgrade plans max 0.182 s, 50 in flight 0.350 s, import 2.43 s, peak 987 MiB). Rejected T9/T18: crane `~` after an all-zero part compares backwards (2:0~rc1 treated newer than 2:0; 1-0~ newer than 1). Reviewer pending.
 Revision 2 (auditor second reading): T1, T6, T21, T22, T24, T25, T28, T29, T31, T32, T38, T39 restated; T40, T41 added. J2 corrected (plain upgrades never share); J3 corrected (ops token is never rotated; stale ops token means one from before a reset or import). T42 added from the reviewer's checklist; T25 clarified by reviewer: a remembered stage-1 answer replays without gaining ecosystem.
@@ -55,3 +56,20 @@ WI-4 = dashboard (B). WI-5 = planner beating the stage-2 starting policy with sh
 | T40 | §4/§13 | Reset and import replace yanks and freezes too: after a reset there are none, and importing a stage-1 document removes the importer's | B | verified |
 | T41 | §12 | The repeated-key body comparison uses the body as sent: no ecosystem versus "ecosystem":"plain", and 2.0 versus 2.0.0, are different bodies (409 idempotency_key_reuse, never a replay); no defaulting or normalising before the body comparison | B | verified |
 | T42 | Dashboard | After open or refresh, summary, rows and error state change together once every read has finished (one render), and a late answer for an older token or filter never renders over a newer one; the token input is not trimmed | B | verified |
+| T43 | Dashboard | Choosing a filter before any successful Open (fresh page, or after a refused Open) shows no summary-* or exposure-* element | V | open |
+| T44 | Dashboard | A filter change after the ops token stopped being the ops token (reset to a new token, then choose heron) shows dashboard-error with no fleet | V | open |
+| T45 | Dashboard | The filter is the API's: with 60 plain rows sorting before 3 heron rows, choosing heron shows the 3 | V | open |
+| T46 | §1 | Plans raced against yanks and freezes: a plan sent after a yank's 200 or a freeze's 201 arrived honours it; a racing plan matches the state before or after | V | open |
+| T47 | Versions | 50 concurrent releases of one heron version in different texts and keys give one 201; the same with yanks gives one 200; 50 freezes on one key give one freeze | V | open |
+| T48 | §2 | SIGKILL with yanks, freezes and plans in flight, plus an export during them: each effect is present if and only if its remembered response is | V | open |
+| T49 | Starting policy | Deterministic check of "oldest that closes and keeps the plan within slots": wren 0.9.0/1.0.0/2.0.0/3.0.0, A1 (95) [1.0.0,1.0.1)+[2.0.0,3.0.0) on d1@1.0.0, A2 (50) [0.9.0,1.0.0) on d2@0.9.0: slots 1 sends both to 3.0.0; slots 2 sends d2 to 1.0.0 | V | open |
+| T50 | §2 | Full-volume timings on the sign-off revision with the final planner, both clean and no-clean shapes (scale.py --no-clean committed), including the first plan after a yank | V | open |
+| T51 | Ecosystems | ?ecosystem=plain with 180,000 open exposures and none plain answers within 1 s | V | open |
+| T52 | Upgrades | A stage-1 feed key sent to /yanks and a stage-1 ops key sent to /freezes are 409 idempotency_key_reuse | V | open |
+| T53 | Upgrades | A stage-1 export holding a day of 2^70, a rotated token tökén and a non-ASCII key imports and replays exactly | V | open |
+| T54 | Upgrades | Work on imported stage-1 state: a rescan keeps opened_day and fix_by, a fixing scan closes, a new advisory opens on an imported deployment (committed check) | V | open |
+| T55 | Freezes | A freeze from 2^53+1 to 2^53+1 survives export and import; plans on 2^53, +1, +2 honour it | V | open |
+| T56 | Yanks | Release 2.0, yank it as 2.0.0, then plan: the plan takes the next closing release | V | open |
+| T57 | Dashboard | After dashboard-error from a bad token, Open with the ops token against a 503 hides dashboard-error and shows dashboard-failure | V | open |
+| T58 | Dashboard | Rows keep API order with deployments B1, a1, 10, 2 (no locale or numeric re-sort) | V | open |
+| T59 | intro | The stage-2 image passes the stage-1 suite with no outbound network, and keeps every answered response across an ordinary docker restart (restart and RUN.md by auditor at sign-off) | V | open |
