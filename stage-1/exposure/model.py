@@ -1,12 +1,14 @@
 """In-memory domain state and its operations (spec §1, §3, §5–§11).
 
 Operations assume their input is already validated and that state checks have passed.
-Each mutation records what it touched in `State.dirty`, so the store can write exactly those
-rows in the request's transaction.
+Every request that reaches the repeated-key step is appended to `State.log` (with its body and
+response), after the reset body in `State.reset_body`; the log is what the store keeps and what
+export carries, and replaying it rebuilds the state.
 """
 import bisect
+import hashlib
 
-from .validate import parse_version
+from .validate import canonical, parse_version
 
 
 def fix_by_delta(severity: int) -> int:
@@ -125,16 +127,20 @@ class State:
         self.advs_by_package = {}   # package -> list of advisory ids
         self.exposures = {}         # deployment id -> {advisory id -> Exposure}
         self.plans = {}             # day -> plan json
+        self.changes = []           # [deployment id, day, criticality or None, windows or None]
         self.remembered = {}        # (caller, key) -> (path, body digest, status, body bytes)
         self._closing = {}          # (advisory id, version tuple) -> version tuple or None
         self._containing = {}       # (package, version tuple) -> advisory ids whose ranges hold it
-        self.dirty = set()
+        self.reset_body = None      # the accepted reset body
+        self.log = []               # canonical JSON text of [caller, key, path, body, status, response]
+        self._log_digest = hashlib.sha256(b'{"_log":[')
 
     # ---------- setup ----------
 
     @classmethod
     def from_reset(cls, body: dict) -> "State":
         state = cls()
+        state.reset_body = body
         for team in body["teams"]:
             state.teams.add(team["team_id"])
             state.grant(team_caller(team["team_id"]), team["token"])
@@ -152,8 +158,6 @@ class State:
         self.token_of[caller] = token
         self.caller_of[token] = caller
         self.token_history.add(token)
-        self.dirty.add(("caller", caller))
-        self.dirty.add(("history", token))
 
     def add_deployment(self, dep: Deployment):
         self.deployments[dep.deployment_id] = dep
@@ -165,7 +169,6 @@ class State:
         bisect.insort(self.release_versions.setdefault(package, []), parse_version(version))
         self.release_day[(package, version)] = day
         self._closing = {}
-        self.dirty.add(("release", package, version))
 
     def add_advisory_record(self, adv: Advisory):
         self.advisories[adv.advisory_id] = adv
@@ -174,11 +177,24 @@ class State:
 
     def set_exposure(self, dep_id: str, adv_id: str, exposure: Exposure):
         self.exposures.setdefault(dep_id, {})[adv_id] = exposure
-        self.dirty.add(("exposure", dep_id, adv_id))
 
     def drop_exposure(self, dep_id: str, adv_id: str):
         del self.exposures[dep_id][adv_id]
-        self.dirty.add(("exposure", dep_id, adv_id))
+
+    def record(self, caller, key, path, body, digest, status, data: bytes, text=None):
+        """Remember a response for (caller, key) and append the request to the log."""
+        self.remembered[(caller, key)] = (path, digest, status, data)
+        if text is None:
+            text = canonical([caller, key, path, body, status, data.decode("utf-8")])
+        self._log_digest.update((b"," if self.log else b"") + text.encode("utf-8"))
+        self.log.append(text)
+
+    def document_digest(self, tail: str) -> str:
+        """SHA-256 of canonical {"_log": [...], "_reset": ...<tail>}; the log part is hashed as
+        the log grows."""
+        digest = self._log_digest.copy()
+        digest.update(('],"_reset":' + canonical(self.reset_body) + tail).encode("utf-8"))
+        return digest.hexdigest()
 
     # ---------- reads ----------
 
@@ -272,14 +288,12 @@ class State:
     def publish(self, adv: Advisory):
         """A new advisory opens exposures on every deployment already running an affected version."""
         self.add_advisory_record(adv)
-        self.dirty.add(("advisory", adv.advisory_id))
         for dep_id in self.deps_by_package.get(adv.package, ()):
             if adv.contains(self.deployments[dep_id].parsed[adv.package]):
                 self._open(dep_id, adv, adv.published_day)
 
     def flag_exploited(self, adv: Advisory, day: int):
         adv.exploited_day = day
-        self.dirty.add(("advisory", adv.advisory_id))
 
     def scan(self, dep: Deployment, packages: dict, day: int):
         """The scan replaces what the deployment runs; exposures follow rule 2 from it."""
@@ -290,7 +304,6 @@ class State:
             self.deps_by_package.setdefault(name, set()).add(dep.deployment_id)
         dep.set_packages(packages)
         dep.last_scan_day = day
-        self.dirty.add(("deployment", dep.deployment_id))
 
         current = self.exposures.setdefault(dep.deployment_id, {})
         for adv_id in list(current):
@@ -305,13 +318,13 @@ class State:
                     if adv.contains(running):
                         self._open(dep.deployment_id, adv, day)
 
-    def change(self, dep: Deployment, criticality, windows):
+    def change(self, dep: Deployment, criticality, windows, day: int):
+        self.changes.append([dep.deployment_id, day, criticality,
+                             None if windows is None else list(windows)])
         if criticality is not None:
             dep.criticality = criticality
         if windows is not None:
             dep.windows = list(windows)
-        self.dirty.add(("deployment", dep.deployment_id))
 
     def add_plan(self, plan: dict):
         self.plans[plan["day"]] = plan
-        self.dirty.add(("plan", plan["day"]))

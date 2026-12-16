@@ -28,25 +28,30 @@ To run without Docker (Python 3.12 or newer): `PORT=8080 EXPOSURE_DATA=/tmp/expo
 | Module | Role |
 |---|---|
 | `exposure/server.py` | HTTP/1.1 front end (stdlib `ThreadingHTTPServer`), JSON in and out |
-| `exposure/api.py` | Routing and the spec's check order: token, permission, path ids, body, repeated key, `stale_time`, state |
+| `exposure/api.py` | Routing, tokens and permissions, reads, `/_test` endpoints |
+| `exposure/ops.py` | The seven POSTs and the rest of the check order (path ids, body, repeated key, `stale_time`, state), shared by live requests and replay |
 | `exposure/validate.py` | Strict JSON parsing and field, id, package, version and range formats |
 | `exposure/model.py` | In-memory domain state: deployments, releases, advisories, exposures, plans, tokens |
 | `exposure/planner.py` | Plan policies: `risk` (default) and `starting` (§14 exactly) |
-| `exposure/store.py` | SQLite persistence: one fsync'd transaction per accepted request |
-| `exposure/transfer.py` | `/_test/export` and `/_test/import`: digest plus invariant validation |
+| `exposure/store.py` | SQLite persistence: the reset body and one fsync'd log row per remembered request |
+| `exposure/transfer.py` | `/_test/export`, `/_test/import` and the replay that rebuilds state from the log |
 
 How it holds the rules:
 
 - **One lock** serialises every request, so concurrent requests and same-key retries see a single order.
-- **Durability**: a request that reaches the repeated-key step commits its state rows, the highest
-  accepted day and its remembered response in one SQLite transaction (WAL, `synchronous=FULL`)
-  before the reply is written. On start the service loads the database into memory, then listens.
+- **Durability**: a request that reaches the repeated-key step appends one log row (caller, key,
+  path, body, status, response) in one SQLite transaction (WAL, `synchronous=FULL`) before the
+  reply is written. That row carries the state change, the highest day and the remembered
+  response together. On start the service replays the log from the reset, then listens.
 - **Exact numbers**: Python integers throughout; days are stored as decimal text.
 - **Retries**: responses are remembered per caller and key with the path and a SHA-256 of the
   canonical request body; a repeat replays status and body, a mismatch is `409 idempotency_key_reuse`.
-- **Export/import**: the document is a snapshot of all state with a SHA-256 digest over its
-  canonical JSON. Import checks the digest and every invariant (formats, token history,
-  exposures exactly as rule 2 gives them, fix-by days, plan rules) before replacing state.
+- **Export/import**: the document holds the reset body, the full request log and a snapshot of
+  the state they lead to, with a SHA-256 digest over its canonical JSON (no key, so an export
+  imports into any build). Import checks the digest. It then replays the log through the same
+  code as live requests: each entry must give exactly its recorded response, each plan must keep
+  rules 3 and 4, and the result must equal the snapshot. Only then is state replaced, so any
+  single edited field is refused (`tools/forge_check.py` edits each field of an export in turn).
 
 ## Planner
 

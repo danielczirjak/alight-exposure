@@ -138,6 +138,3 @@ def best_target(state: State, dep, package: str, items: list, day: int, horizon:
 POLICIES = {"starting": starting_policy, "risk": risk_policy}
 DEFAULT_POLICY = "risk"
 
-
-def make_plan(state: State, day: int, slots: int, policy: str = DEFAULT_POLICY) -> dict:
-    return {"day": day, "slots": slots, "upgrades": POLICIES[policy](state, day, slots)}
