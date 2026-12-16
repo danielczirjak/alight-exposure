@@ -112,13 +112,20 @@ def _group(state: State, dep, package, members: list, entries: dict) -> _Group:
     group = entries.get(package)
     if group is not None and group.pkg_version == version:
         return group
-    group = _Group()
-    group.pkg_version = version
-    group.members = members
     exposures = state.exposures[dep.deployment_id]
     advisories = state.advisories
     running = dep.parsed[package]
     index = state.package_index(package)
+    # Groups of one package with the same running version, open advisories and fix-by days
+    # build the same (never modified) entry: share it until the package changes.
+    same_key = ("group", running, tuple(members), tuple(exposures[a].fix_by for a in members))
+    group = index.planning.get(same_key)
+    if group is not None:
+        entries[package] = group
+        return group
+    group = _Group()
+    group.pkg_version = version
+    group.members = members
     shared_key = (running, frozenset(members))
     closing = index.planning.get(shared_key)
     if closing is None:
@@ -142,6 +149,7 @@ def _group(state: State, dep, package, members: list, entries: dict) -> _Group:
     group.low_best = _prefix_min([row[1] for row in rows])
     group.high_best = _prefix_min([row[1] for row in reversed(rows)])[::-1]
     entries[package] = group
+    index.planning[same_key] = group
     return group
 
 
@@ -263,16 +271,33 @@ def _group_value(group, crit, day, days):
     return crit * (days * w_sum[-1] + 4 * late)
 
 
-def _options(state: State, dep, package, group, day, days, index):
+def _options(state: State, dep, package, group, day, days, index, shared):
     """[(version key, gain)] for upgrading the group: the newest release outside every
     advisory when one is newer than what runs (it closes everything and opens nothing);
     otherwise each open advisory's closing version and the newest release, each valued by
-    what it closes minus what it would open."""
+    what it closes minus what it would open.
+
+    Without a clean release the gains depend on the deployment only through its criticality
+    (a factor of every value) and how many of the `days` each open exposure would be overdue,
+    so within one plan groups that agree on those share one computation (`shared`)."""
     running = dep.parsed[package]
     crit = dep.criticality
     if index.clean and index.clean[-1] > running:
         return [(index.clean[-1], _group_value(group, crit, day, days))]
     exposures = state.exposures[dep.deployment_id]
+    edge = day + days - 1
+    lateness = tuple(min(days, max(0, edge - exposures[a].fix_by)) for a in group.members)
+    key = (package, running, tuple(group.members), days, lateness)
+    base = shared.get(key)
+    if base is None:
+        base = _base_options(state, group, running, day, days, index, exposures)
+        shared[key] = base
+    return [(version, crit * gain) for version, gain in base]
+
+
+def _base_options(state: State, group, running, day, days, index, exposures):
+    """`_options` for criticality 1 (every value is linear in it)."""
+    crit = 1
     advisories = state.advisories
     values = {a: _held(crit, advisories[a].severity
                        * (10 if advisories[a].exploited_day is not None else 1),
@@ -316,9 +341,10 @@ def shared_policy(state: State, day: int, slots: int) -> list:
 
     shared = {}          # (package, version) -> {deployment id: gain}
     single = []          # (gain, deployment id, package, version) for plain groups
+    computed = {}        # options shared by groups that value them alike (see _options)
     for dep, package, group, days in groups:
         index = state.package_index(package)
-        options = _options(state, dep, package, group, day, days, index)
+        options = _options(state, dep, package, group, day, days, index, computed)
         if package[0] == "plain":
             if options:
                 version, gain = max(options, key=lambda o: (o[1], o[0]))
