@@ -195,10 +195,11 @@
     event.preventDefault();
     load(view.token.value, "Opening the dashboard…");       // the token exactly as typed
   });
-  // Refresh and a filter change read with the token now in the field; neither changes the
-  // field or the filter.
+  // After a successful Open, Refresh and a filter change read with the token now in the field;
+  // neither changes the field or the filter. Before it, both do nothing (the filter choice is
+  // kept for the Open).
   view.refresh.addEventListener("click", () => {
-    load(view.token.value, "Refreshing…");
+    if (opened) load(view.token.value, "Refreshing…");     // nothing before a successful Open
   });
   view.ecosystem.addEventListener("change", () => {
     if (opened) load(view.token.value, "Loading exposures…");
