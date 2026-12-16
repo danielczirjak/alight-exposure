@@ -6,6 +6,7 @@ States: open, built, verified, rejected.
 WI-1 at 01d590a: verified by verifier (run.py 244/246, container_checks 10/10, §14 450/450 plans, scale --worst) and reviewer (harness stage 1 pass, run.py 164/164, two world_1 quarters audited, kill+restart). Rejected: R16 (50 exports in flight 1.83 s; one slots=1000 plan 1.07 s), R31 (stdlib HTML error pages), R32/R37/R43 (lone surrogate gives 500), R86 (no scan/change/grant records in export), R88 (10 of 11 single-field edits accepted with recomputed digest). Fixes owed by builder before WI-2.
 cffffcc (WI-2 + fixes): verifier accepts R3–R7, R32, R37, R43, R73–R77, R86–R90 (R89: loss −51.4% vs §14 over seeds 1–5 and 101–105, every seed lower); rejects R31 (HTML on other methods, long headers/URLs) and R16 (50 exports in flight up to 8.6 s). Reviewer partial recheck pending.
 Gap question 1 (auditor, on afb77f6): 20 unexercised requirements opened as R92–R111; R91 needs an attestation, not a check.
+e2d365e (fixes for R16, R31, R106, R112, R116): reviewer and verifier both reject R16 (25 exports + 25 writes in flight: slowest 1.55–2.63 s, export rebuilt under the lock after every write) and R31 (request line without a version: connection closed, no bytes). Verifier passes R92–R107, R109, R110, R112–R116 and the import-linearisation check; reviewer confirms R112, R89 (fresh seeds 511–514, mean 51.8), R90. R91 closed by builder attestation.
 Gap question 2 (verifier, on 6c3895f): five more opened as R112–R116. R106 failed on cffffcc (non-ASCII and newline tokens answered 200 but could not authenticate); ruled: UTF-8 header tokens must work, header-unsafe tokens on POST /tokens are 422, reset unchanged.
 Revision 2 (auditor second reading): R10, R16, R17, R18, R30, R35, R43, R44, R68, R71, R87–R90 restated, R91 added. Interpretation I2 corrected: a body-id 404 (unknown team) comes after the key step and is remembered. I7: integrity over canonical parsed JSON. A line is verified only with check evidence from V or R, never from the builder alone.
 
@@ -106,28 +107,28 @@ Independent checks written from the spec (V). Review of each committed revision 
 | R89 | §11/§14 | Planner beats the §14 starting policy on quarter loss on sample quarters; the R3–R7 oracle holds on every plan of every sample quarter played | B | verified |
 | R90 | §14 | Starting policy implemented exactly as written and selectable only by environment variable (no endpoint, body field or header); the better planner is the default | B | verified |
 | R91 | §0 | No source code, API documentation or schemas from existing products in this domain are used | B | verified |
-| R92 | §13 | After an import and after a kill, restored state drives new work exactly as the exporter's would: a publication opens on a restored scan, a scan opens and closes on a restored advisory, and a plan for a new day equals the exporter's and passes R3–R7 | V | open |
-| R93 | §2 | A kill under load mid-publication (opening ~300 exposures), mid-scan, mid-rotation and mid-plan leaves each request all-or-nothing, including its remembered response | V | open |
-| R94 | §2 | Whatever was told to any caller before a kill (a GET that showed a release; already_released to a second key) still holds after it | V | open |
-| R95 | §13 | An export taken while writes are running imports cleanly, holds an effect iff it holds its remembered response, and answers within 1 s | V | open |
-| R96 | §1 | Plans raced against scans and window changes still satisfy R3–R7 against some serial order | V | open |
-| R97 | §12 | 50 concurrent requests on one key with two bodies, and again with two paths: one effect; the rest replay or 409 idempotency_key_reuse | V | open |
-| R98 | §5 | Rotation raced with writers on the old token: anything sent after the rotation's 200 arrived is 401 | V | open |
-| R99 | §2 | Worst plan search timed: 10 ranges per advisory, 3,000 releases on the 30 shared packages, deployments on different versions, no closing release; every request under 1 s | V | open |
-| R100 | §2 | Full-volume run against a container limited to 2 vCPU / 3 GiB, then a kill and a timed restart to first healthy response (< 60 s) | V | open |
-| R101 | §9 | A team's last page has has_more false when another team's exposures sort after it | V | open |
-| R102 | §9 | With 501 open exposures, limit=500 returns 500 and has_more true | V | open |
-| R103 | §9 | `?deployment_id=` (empty) is 404, not "no filter" | V | open |
-| R104 | §4 | Permission comes before query validation: feed on /exposures?limit=0 and scanner on /exposures?deployment_id=ghost are 403 | V | open |
-| R105 | §3 | A plan on a day above 2^53, and a huge day carried through export/import and a restart, stay exact | V | open |
-| R106 | §5 | A rotated-to token with spaces, + / = or non-ASCII characters works when answered 200 | V | open |
-| R107 | §3 | Reset refuses a bad team_id (space, 65 characters, trailing newline) on an unreferenced team | V | open |
+| R92 | §13 | After an import and after a kill, restored state drives new work exactly as the exporter's would: a publication opens on a restored scan, a scan opens and closes on a restored advisory, and a plan for a new day equals the exporter's and passes R3–R7 | V | verified |
+| R93 | §2 | A kill under load mid-publication (opening ~300 exposures), mid-scan, mid-rotation and mid-plan leaves each request all-or-nothing, including its remembered response | V | verified |
+| R94 | §2 | Whatever was told to any caller before a kill (a GET that showed a release; already_released to a second key) still holds after it | V | verified |
+| R95 | §13 | An export taken while writes are running imports cleanly, holds an effect iff it holds its remembered response, and answers within 1 s | V | verified |
+| R96 | §1 | Plans raced against scans and window changes still satisfy R3–R7 against some serial order | V | verified |
+| R97 | §12 | 50 concurrent requests on one key with two bodies, and again with two paths: one effect; the rest replay or 409 idempotency_key_reuse | V | verified |
+| R98 | §5 | Rotation raced with writers on the old token: anything sent after the rotation's 200 arrived is 401 | V | verified |
+| R99 | §2 | Worst plan search timed: 10 ranges per advisory, 3,000 releases on the 30 shared packages, deployments on different versions, no closing release; every request under 1 s | V | verified |
+| R100 | §2 | Full-volume run against a container limited to 2 vCPU / 3 GiB, then a kill and a timed restart to first healthy response (< 60 s) | V | verified |
+| R101 | §9 | A team's last page has has_more false when another team's exposures sort after it | V | verified |
+| R102 | §9 | With 501 open exposures, limit=500 returns 500 and has_more true | V | verified |
+| R103 | §9 | `?deployment_id=` (empty) is 404, not "no filter" | V | verified |
+| R104 | §4 | Permission comes before query validation: feed on /exposures?limit=0 and scanner on /exposures?deployment_id=ghost are 403 | V | verified |
+| R105 | §3 | A plan on a day above 2^53, and a huge day carried through export/import and a restart, stay exact | V | verified |
+| R106 | §5 | A rotated-to token with spaces, + / = or non-ASCII characters works when answered 200 | V | verified |
+| R107 | §3 | Reset refuses a bad team_id (space, 65 characters, trailing newline) on an unreferenced team | V | verified |
 | R108 | §2 | An ordinary `docker restart` (SIGTERM) also keeps every answered response true | A | open |
-| R109 | §13 | A forgery that edits only a remembered response (status, body, caller or key) with the digest recomputed is 422 | V | open |
-| R110 | §13 | After a refused import, tokens, token history, keys and plans are unchanged, as well as summary, exposures and deployments | V | open |
+| R109 | §13 | A forgery that edits only a remembered response (status, body, caller or key) with the digest recomputed is 422 | V | verified |
+| R110 | §13 | After a refused import, tokens, token history, keys and plans are unchanged, as well as summary, exposures and deployments | V | verified |
 | R111 | §2 | RUN.md's command, executed as written in a clean environment, builds and starts the service | A | open |
-| R112 | §2 | A GET or write sent while a full-size import or reset is running still answers within its own 1 s limit | V | open |
-| R113 | §2 | 50 scans in flight, each opening or closing about 600 exposures, all answer within 1 s | V | open |
-| R114 | §2 | Memory stays under 3 GiB with 50 exports in flight and writes between them (several live export documents) | V | open |
-| R115 | §2 | A kill during recovery (the restart after a kill) still leaves every answered response true | V | open |
-| R116 | §12 | Idempotency-Key length 1–200 counts characters, not bytes: 200 non-ASCII characters accepted, 201 refused | V | open |
+| R112 | §2 | A GET or write sent while a full-size import or reset is running still answers within its own 1 s limit | V | verified |
+| R113 | §2 | 50 scans in flight, each opening or closing about 600 exposures, all answer within 1 s | V | verified |
+| R114 | §2 | Memory stays under 3 GiB with 50 exports in flight and writes between them (several live export documents) | V | verified |
+| R115 | §2 | A kill during recovery (the restart after a kill) still leaves every answered response true | V | verified |
+| R116 | §12 | Idempotency-Key length 1–200 counts characters, not bytes: 200 non-ASCII characters accepted, 201 refused | V | verified |
