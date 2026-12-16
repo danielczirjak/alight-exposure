@@ -89,3 +89,20 @@ directly; `tools/plan_equivalence.py` checks that the two agree on every day of 
 Measure it against §14 on sample quarters, in-process, with the harness venv:
 `<venv>/bin/python -B tools/play.py --seeds 1,2,3,4,5 --policies starting,default`
 (`tools/` is not copied into the image).
+
+## How to verify
+
+All commands run from the repository root unless noted; the harness venv is the one the
+participant guide sets up in the working folder (`<venv>` below).
+
+| What | Command |
+|---|---|
+| Build and start, as a grader does | `docker build -t exposure-stage-1 stage-1 && docker run --rm -e PORT=8080 -p 8080:8080 exposure-stage-1`, then `curl -s localhost:8080/health` gives `{"status":"ok"}` |
+| Supplied stage-1 checks | from the working folder: `<venv>/bin/python -m harness run --track exposure --repo <this repo> --stage 1 --out <new folder>` |
+| Independent black-box checks (verifier) | `cd verification/stage-1 && BASE_URL=http://127.0.0.1:8080 python3 run.py` (see its README for `container_checks.py`, `kill_checks.py`, `load_checks.py`, `scale.py --worst`, `burst.py`, `plans_in_flight.py`) |
+| Planner against §14 on sample quarters | `<venv>/bin/python -B stage-1/tools/play.py --seeds 1,2,3,4,5 --policies starting,default` (in-process, `world_1.audit` on every quarter) |
+| Cached planners equal their reference versions | `<venv>/bin/python -B stage-1/tools/plan_equivalence.py --seeds 1,2,3 [--largest]` |
+| Every single-field edit of an export is refused | `BASE_URL=http://127.0.0.1:8080 python3 stage-1/tools/forge_check.py` (resets the service) |
+| §14 mode for comparisons | start a second container with `-e EXPOSURE_PLANNER=starting` |
+
+`tools/` is for development and verification only and is not copied into the image.
