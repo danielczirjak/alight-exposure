@@ -19,6 +19,7 @@ Upgrades are listed by (deployment_id, ecosystem, package); the spec sets no ord
 fixed one lets a plan be stored compactly (`compact`/`expand`).
 """
 import bisect
+import operator
 import heapq
 
 from .model import State, fix_by_delta
@@ -295,30 +296,78 @@ def _options(state: State, dep, package, group, day, days, index, shared):
     return [(version, crit * gain) for version, gain in base]
 
 
+class _Candidates:
+    """Per (running version, open advisories) of a package, cached in its index until the
+    package, one of its releases or one of its advisories changes: what each candidate
+    version (each open advisory's closing version and the newest release) closes and opens.
+
+    An exposure of weight w that stays `days` days with `late` of them overdue holds
+    w * (days + 4 * late) (`_held`), so a candidate's gain is days * (weight it closes)
+    + 4 * (overdue weight it closes) - (what it opens, which depends only on `days`)."""
+    __slots__ = ("weights", "versions", "closed", "closed_weight", "opened", "opened_cost")
+
+    def __init__(self, state: State, group, running, index):
+        advisories = state.advisories
+        members = group.members
+        self.weights = [_static_weight(advisories[a]) for a in members]
+        versions = {index.closing(a, running) for a in group.closable}
+        if index.releases and index.releases[-1] > running:
+            versions.add(index.releases[-1])
+        versions.discard(None)
+        self.versions, self.closed, self.closed_weight, self.opened = [], [], [], []
+        for version in sorted(versions):
+            inside = index.inside(version)
+            closed = [p for p, a in enumerate(members) if a not in inside]
+            if not closed:
+                continue                                  # closes nothing
+            self.versions.append(version)
+            self.closed.append(_picker(closed))
+            self.closed_weight.append(sum(self.weights[p] for p in closed))
+            self.opened.append(tuple((_static_weight(advisories[a]), fix_by_delta(advisories[a].severity))
+                                     for a in inside if a not in members))
+        self.opened_cost = {}
+
+    def costs(self, days):
+        """What each candidate would newly open, held over `days` days from today."""
+        found = self.opened_cost.get(days)
+        if found is None:
+            found = [sum(_held(1, w, delta, 0, days) for w, delta in opened) for opened in self.opened]
+            self.opened_cost[days] = found
+        return found
+
+
+def _static_weight(adv):
+    return adv.severity * (10 if adv.exploited_day is not None else 1)
+
+
+def _picker(positions):
+    """A function returning the values at `positions` of a list, as a tuple."""
+    if len(positions) == 1:
+        only = positions[0]
+        return lambda values: (values[only],)
+    return operator.itemgetter(*positions)
+
+
 def _base_options(state: State, group, running, day, days, index, exposures):
     """`_options` for criticality 1 (every value is linear in it)."""
-    crit = 1
-    advisories = state.advisories
-    values = {a: _held(crit, advisories[a].severity
-                       * (10 if advisories[a].exploited_day is not None else 1),
-                       exposures[a].fix_by, day, days) for a in group.members}
-    candidates = {index.closing(a, running) for a in group.closable}
-    if index.releases and index.releases[-1] > running:
-        candidates.add(index.releases[-1])
-    candidates.discard(None)
-    options = []
-    for version in candidates:
-        inside = index.inside(version)
-        if not any(a not in inside for a in group.members):
-            continue                                  # closes nothing
-        gain = sum(value for a, value in values.items() if a not in inside)
-        for a in inside:
-            if a not in values:                       # would open a new exposure today
-                adv = advisories[a]
-                gain -= _held(crit, adv.severity * (10 if adv.exploited_day is not None else 1),
-                              day + fix_by_delta(adv.severity), day, days)
-        options.append((version, gain))
-    return options
+    key = ("candidates", running, tuple(group.members))
+    found = index.planning.get(key)
+    if found is None:
+        found = index.planning[key] = _Candidates(state, group, running, index)
+    edge = day + days - 1
+    overdue = None
+    for p, a in enumerate(group.members):
+        fix_by = exposures[a].fix_by
+        if fix_by < edge:
+            if overdue is None:
+                overdue = [0] * len(group.members)
+            overdue[p] = found.weights[p] * (days if fix_by < day else edge - fix_by)
+    costs = found.costs(days)
+    if overdue is None:
+        return [(version, days * weight - cost)
+                for version, weight, cost in zip(found.versions, found.closed_weight, costs)]
+    return [(version, days * weight + 4 * sum(pick(overdue)) - cost)
+            for version, weight, pick, cost in zip(found.versions, found.closed_weight, found.closed, costs)]
 
 
 def shared_policy(state: State, day: int, slots: int) -> list:
