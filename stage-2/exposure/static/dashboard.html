@@ -16,10 +16,11 @@
     <form id="access" class="panel access" autocomplete="off" novalidate>
       <label for="token">Ops token</label>
       <div class="access-row">
-        <input id="token" data-testid="dashboard-token" type="password" spellcheck="false"
-               autocapitalize="off" placeholder="Paste the ops token" aria-describedby="token-help">
+        <input id="token" data-testid="dashboard-token" type="text" autocomplete="off"
+               spellcheck="false" autocapitalize="off" placeholder="Paste the ops token"
+               aria-describedby="token-help">
         <button id="open" data-testid="dashboard-open" type="submit">Open</button>
-        <button id="refresh" data-testid="dashboard-refresh" type="button" disabled>Refresh</button>
+        <button id="refresh" data-testid="dashboard-refresh" type="button">Refresh</button>
       </div>
       <p id="token-help" class="help">The token is sent only to this service, exactly as typed.</p>
     </form>

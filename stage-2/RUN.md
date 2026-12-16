@@ -68,8 +68,9 @@ How it holds the rules:
 ## Dashboard
 
 `GET /dashboard` (no token) serves a page that reads `GET /summary` and then
-`GET /exposures?limit=50[&ecosystem=…]` with the token typed into it, sent as its UTF-8 bytes
-and never trimmed. A 401 or 403 from `/summary` shows `dashboard-error` and hides the fleet;
+`GET /exposures?limit=50[&ecosystem=…]` with the token typed into it (a plain text input),
+sent as its UTF-8 bytes and never trimmed. Open and Refresh both read with the token now in the
+field and the chosen filter; neither changes the field or the filter. A 401 or 403 from `/summary` shows `dashboard-error` and hides the fleet;
 a network failure or 5xx shows `dashboard-failure` instead. Summary, rows and messages are
 drawn once, after both reads, and only if no newer open, refresh or filter change has started
 since. Numbers are parsed as text, so days and risk stay exact at any size. The rows container

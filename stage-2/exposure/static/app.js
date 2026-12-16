@@ -22,7 +22,7 @@
   };
   const LIMIT = 50;
   let latest = 0;          // sequence number of the newest read; older answers are dropped
-  let openedToken = null;  // the token of the last successful open, kept by refresh
+  let opened = false;      // whether the fleet has been shown once (a filter change re-reads)
 
   // ---- JSON with numbers kept as text ----------------------------------------------------
   function parseJSON(text) {
@@ -113,7 +113,7 @@
       outcome = { failed: problem.message || "the service could not be reached" };
     }
     if (mine !== latest) return;          // a newer read started: this answer is stale
-    render(outcome, token);
+    render(outcome);
   }
 
   // ---- drawing: one render per read, all parts together ----------------------------------
@@ -122,15 +122,13 @@
     view.status.classList.add("busy");
   }
 
-  function render(outcome, token) {
+  function render(outcome) {
     view.status.classList.remove("busy");
     view.error.hidden = true;
     view.failure.hidden = true;
     if (outcome.refused) {
-      openedToken = null;
       view.fleet.hidden = true;
       clearFleet();
-      view.refresh.disabled = true;
       view.error.textContent = outcome.refused === 401
         ? "This token is not known to the service. Enter the current ops token."
         : "This token belongs to another caller. Only the ops token opens the dashboard.";
@@ -144,11 +142,9 @@
       view.failure.textContent = `Could not read the fleet: ${outcome.failed}. Try Refresh.`;
       view.failure.hidden = false;
       view.status.textContent = "Read failed.";
-      view.refresh.disabled = openedToken === null;
       return;
     }
-    openedToken = token;
-    view.refresh.disabled = false;
+    opened = true;
     for (const [name, node] of Object.entries(view.summary)) node.textContent = digits(outcome.summary[name]);
     const list = outcome.exposures.exposures;
     view.rows.replaceChildren(...list.map(row));
@@ -199,10 +195,12 @@
     event.preventDefault();
     load(view.token.value, "Opening the dashboard…");       // the token exactly as typed
   });
+  // Refresh and a filter change read with the token now in the field; neither changes the
+  // field or the filter.
   view.refresh.addEventListener("click", () => {
-    if (openedToken !== null) load(openedToken, "Refreshing…");
+    load(view.token.value, "Refreshing…");
   });
   view.ecosystem.addEventListener("change", () => {
-    if (openedToken !== null) load(openedToken, "Loading exposures…");
+    if (opened) load(view.token.value, "Loading exposures…");
   });
 })();
