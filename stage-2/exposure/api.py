@@ -14,6 +14,7 @@ from .errors import ApiError, invalid, not_found
 from .model import State, team_caller
 from .planner import DEFAULT_POLICY, POLICIES
 from .store import Store
+from .versions import ECOSYSTEMS
 
 OK = 200
 
@@ -232,8 +233,13 @@ class Service:
         caller = self._caller(req, {"ops", "team"})
         params = parse_qs(req.query, keep_blank_values=True)
         for name, values in params.items():
-            if name in ("deployment_id", "limit", "after") and len(values) != 1:
+            if name in ("deployment_id", "limit", "after", "ecosystem") and len(values) != 1:
                 raise invalid(f"{name} may be given once")
+        ecosystem = None
+        if "ecosystem" in params:
+            ecosystem = params["ecosystem"][0]
+            if ecosystem not in ECOSYSTEMS:          # "" included
+                raise invalid("ecosystem must be one of plain, wren, heron, crane")
         limit = 100
         if "limit" in params:
             text = params["limit"][0]
@@ -255,15 +261,16 @@ class Service:
                        if team_caller(state.deployments[d].team_id) == caller]
         else:
             dep_ids = state.deployment_order
-        return OK, encode(page_exposures(state, dep_ids, after, limit))
+        return OK, encode(page_exposures(state, dep_ids, after, limit, ecosystem))
 
     def get_summary(self, req):
         self._caller(req, {"ops"})
         return OK, self._cached("summary", lambda state: encode(state.summary()))
 
 
-def page_exposures(state: State, dep_ids, after, limit) -> dict:
-    """Open exposures ordered by the pair (deployment_id, advisory_id), strictly after `after`."""
+def page_exposures(state: State, dep_ids, after, limit, ecosystem=None) -> dict:
+    """Open exposures ordered by the pair (deployment_id, advisory_id), strictly after `after`,
+    only of packages in `ecosystem` when one is given."""
     import bisect
     start = 0 if after is None else bisect.bisect_left(dep_ids, after[0])
     out = []
@@ -273,6 +280,8 @@ def page_exposures(state: State, dep_ids, after, limit) -> dict:
         if not exposures:
             continue
         adv_ids = sorted(exposures)
+        if ecosystem is not None:
+            adv_ids = [a for a in adv_ids if state.advisories[a].ecosystem == ecosystem]
         if after is not None and dep_id == after[0]:
             adv_ids = adv_ids[bisect.bisect_right(adv_ids, after[1]):]
         if not adv_ids:

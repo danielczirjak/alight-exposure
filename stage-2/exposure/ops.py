@@ -1,14 +1,20 @@
-"""The seven state-changing requests (spec §5–§10, §12), shared by live requests and by the
-replay that rebuilds state at start-up and on import.
+"""The state-changing requests (stage-1 §5–§10, §12; stage-2 ecosystems, yanks, freezes),
+shared by live requests and by the replay that rebuilds state at start-up and on import.
 
 Each operation checks the ids in its path (404), then reads and validates its body (422), and
 returns the body and a `decide(day)` that checks state and applies the change. `execute` runs
 the remaining steps of the check order: the repeated key, stale_time, then `decide`, and
 records the response in the state's log.
+
+Messages of refusals stage 1 could give are kept word for word, so a replayed stage-1 answer
+compares equal.
 """
-from . import validate as v
+import hashlib
+
+from . import planner, validate as v
 from .errors import ApiError, invalid, not_found
 from .model import Advisory, State, team_caller
+from .versions import ECOSYSTEMS, order_key
 
 OK = 200
 CREATED = 201
@@ -32,29 +38,69 @@ def path_advisory(state: State, adv_id: str):
     return adv
 
 
+def ecosystem_of(item: dict) -> str:
+    """The optional `ecosystem` of a release, advisory, scan entry or yank; plain without it."""
+    if "ecosystem" not in item:
+        return "plain"
+    value = item["ecosystem"]
+    if not isinstance(value, str) or value not in ECOSYSTEMS:
+        raise invalid("ecosystem must be one of plain, wren, heron, crane")
+    return value
+
+
+def version_in(ecosystem: str, text, name="version"):
+    """The order key of a version of `ecosystem`; 422 for anything else (or over 64 chars)."""
+    key = order_key(ecosystem, text)
+    if key is None:
+        raise invalid(f"{name} must be a {ecosystem} version of at most 64 characters")
+    return key
+
+
+def ranges_in(ecosystem: str, value):
+    """1 to 10 ranges with exactly `introduced` and `fixed`, bounds in the ecosystem."""
+    if not isinstance(value, list) or not 1 <= len(value) <= 10:
+        raise invalid("ranges must hold 1 to 10 ranges")
+    for item in value:
+        v.obj(item, ("introduced", "fixed"), where="range")
+        low = None if item["introduced"] is None else version_in(ecosystem, item["introduced"],
+                                                                  "introduced")
+        high = None if item["fixed"] is None else version_in(ecosystem, item["fixed"], "fixed")
+        if low is not None and high is not None and not low < high:
+            raise invalid("introduced must be older than fixed")
+
+
+def _named(ecosystem, name):
+    """How a refusal names a package: as stage 1 did for plain."""
+    return name if ecosystem == "plain" else f"{ecosystem} {name}"
+
+
 # ---------- operations: (state, caller, path segments, read_body, plan_source) ----------
 
 def post_release(state, caller, segs, read_body, plan_source):
-    body = v.obj(read_body(), ("package", "version", "day"))
-    package = v.package(body["package"])
-    v.version(body["version"])
-    version = body["version"]
+    body = v.obj(read_body(), ("package", "version", "day"), ("ecosystem",))
+    ecosystem = ecosystem_of(body)
+    name = v.package(body["package"])
+    key = version_in(ecosystem, body["version"])
+    text = body["version"]
     v.day(body["day"])
+    package = (ecosystem, name)
 
     def decide(day):
-        if state.is_released(package, version):
-            raise ApiError(409, "already_released", f"{package} {version} is released")
-        state.add_release(package, version, day)
-        return CREATED, {"release": {"package": package, "version": version, "day": day}}
+        if state.released(package, key) is not None:
+            raise ApiError(409, "already_released", f"{_named(ecosystem, name)} {text} is released")
+        state.add_release(package, key, text, day)
+        return CREATED, {"release": {"ecosystem": ecosystem, "package": name, "version": text,
+                                     "day": day}}
     return body, decide
 
 
 def post_advisory(state, caller, segs, read_body, plan_source):
     body = v.obj(read_body(), ("advisory_id", "package", "ranges", "severity",
-                               "likelihood", "day"))
+                               "likelihood", "day"), ("ecosystem",))
     adv_id = v.ident(body["advisory_id"], "advisory_id")
-    package = v.package(body["package"])
-    v.ranges(body["ranges"])
+    ecosystem = ecosystem_of(body)
+    name = v.package(body["package"])
+    ranges_in(ecosystem, body["ranges"])
     severity = v.int_in(body["severity"], 0, 100, "severity")
     likelihood = v.int_in(body["likelihood"], 0, 1000, "likelihood")
     v.day(body["day"])
@@ -62,7 +108,7 @@ def post_advisory(state, caller, segs, read_body, plan_source):
     def decide(day):
         if adv_id in state.advisories:
             raise ApiError(409, "already_exists", f"advisory {adv_id} exists")
-        adv = Advisory(adv_id, package, body["ranges"], severity, likelihood, day)
+        adv = Advisory(adv_id, ecosystem, name, body["ranges"], severity, likelihood, day)
         state.publish(adv)
         return CREATED, {"advisory": adv.to_json()}
     return body, decide
@@ -89,18 +135,22 @@ def post_scan(state, caller, segs, read_body, plan_source):
     if not isinstance(listed, list):
         raise invalid("packages must be a list")
     packages = {}
+    keys = {}
     for item in listed:
-        v.obj(item, ("package", "version"), where="package entry")
+        v.obj(item, ("package", "version"), ("ecosystem",), where="package entry")
+        ecosystem = ecosystem_of(item)
         name = v.package(item["package"])
-        v.version(item["version"])
-        if name in packages:
-            raise invalid(f"package {name} is listed twice")
-        packages[name] = item["version"]
+        key = version_in(ecosystem, item["version"])
+        if (ecosystem, name) in packages:
+            raise invalid(f"package {_named(ecosystem, name)} is listed twice")
+        packages[(ecosystem, name)] = item["version"]
+        keys[(ecosystem, name)] = key
 
     def decide(day):
-        for name, version in packages.items():
-            if not state.is_released(name, version):
-                raise ApiError(409, "unknown_release", f"{name} {version} is not released")
+        for package, text in packages.items():
+            if state.released(package, keys[package]) is None:
+                raise ApiError(409, "unknown_release",
+                               f"{_named(*package)} {text} is not released")
         state.scan(dep, packages, day)
         return OK, {"deployment": dep.to_json()}
     return body, decide
@@ -166,6 +216,48 @@ def post_plan(state, caller, segs, read_body, plan_source):
     return body, decide
 
 
+def post_yank(state, caller, segs, read_body, plan_source):
+    body = v.obj(read_body(), ("package", "version", "day"), ("ecosystem",))
+    ecosystem = ecosystem_of(body)
+    name = v.package(body["package"])
+    key = version_in(ecosystem, body["version"])
+    text = body["version"]
+    v.day(body["day"])
+    package = (ecosystem, name)
+
+    def decide(day):
+        release = state.released(package, key)
+        if release is None:
+            raise ApiError(409, "unknown_release", f"{_named(ecosystem, name)} {text} is not released")
+        if (package, key) in state.yanked:
+            raise ApiError(409, "already_yanked",
+                           f"{_named(ecosystem, name)} {release[1]} is already yanked")
+        state.yank(package, key, day)
+        return OK, {"yank": {"ecosystem": ecosystem, "package": name, "version": release[1],
+                             "day": day}}
+    return body, decide
+
+
+def post_freeze(state, caller, segs, read_body, plan_source):
+    body = v.obj(read_body(), ("deployment_id", "from", "until", "day"))
+    dep_id = v.ident(body["deployment_id"], "deployment_id")
+    day = v.day(body["day"])
+    start = v.day(body["from"], "from")
+    until = v.day(body["until"], "until")
+    if start < day:
+        raise invalid("from must be at least day")
+    if until < start:
+        raise invalid("until must be at least from")
+
+    def decide(day):
+        if state.deployment_of(caller, dep_id) is None:      # a body id: decided here (J1)
+            raise not_found(f"no deployment {dep_id!r}")
+        state.freeze(dep_id, start, until, day)
+        return CREATED, {"freeze": {"deployment_id": dep_id, "from": start, "until": until,
+                                    "day": day}}
+    return body, decide
+
+
 def find(segs):
     """(operation, roles allowed) for POST to these path segments, or None."""
     n = len(segs)
@@ -183,15 +275,21 @@ def find(segs):
         return post_token, {"ops"}
     if segs == ["plans"]:
         return post_plan, {"ops"}
+    if segs == ["yanks"]:
+        return post_yank, {"feed"}
+    if segs == ["freezes"]:
+        return post_freeze, {"team", "ops"}
     return None
 
 
 # ---------- the steps after the body ----------
 
 def execute(state: State, caller: str, key: str, path: str, body: dict, decide, encode,  # pylint: disable=too-many-arguments
-            text=None):
-    """Repeated key, stale_time, then `decide`. Returns (status, body bytes, recorded): a
-    response from this step on is remembered and appended to the state's log."""
+            era=2, kept=None, text=None):
+    """Repeated key, stale_time, then `decide`. Returns (status, answer bytes, recorded). A
+    response from this step on is remembered and appended to the log. For an era-1 row
+    (replayed from a stage-1 export) `kept` is stage 1's answer: it is what is remembered and
+    repeated, while the returned bytes are this service's own answer, for comparison."""
     digest = v.digest_of(body)
     held = state.remembered.get((caller, key))
     if held is not None:
@@ -208,7 +306,16 @@ def execute(state: State, caller: str, key: str, path: str, body: dict, decide, 
     except ApiError as err:          # refusals decide before they change anything
         status, answer = err.status, err.body()
     data = encode(answer)
-    state.record(caller, key, path, body, digest, status, data, text)
+    if era == 1:
+        state.record(caller, key, path, body, digest, status, kept, 1, kept.decode("utf-8"),
+                     text)
+    else:
+        # An era-2 row keeps the SHA-256 of its answer (replay must give the same answer), and
+        # a plan's upgrades, which replay cannot recompute.
+        payload = [hashlib.sha256(data).hexdigest()]
+        if path == "/plans" and status == CREATED:
+            payload.append(planner.compact(answer["plan"]["upgrades"]))
+        state.record(caller, key, path, body, digest, status, data, 2, payload, text)
     return status, data, True
 
 
