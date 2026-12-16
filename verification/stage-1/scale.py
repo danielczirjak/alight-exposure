@@ -116,11 +116,14 @@ for i in range(1000):
 many(jobs)
 
 t0 = time.monotonic()
+by_day = []
 for d in range(6, a.days + 6):
-    call("plan slots=1000, over the quarter", "POST", "/plans", {"day": d, "slots": 1000})
+    r = call("plan slots=1000, over the quarter", "POST", "/plans", {"day": d, "slots": 1000})
+    if r is not None:
+        by_day.append((r.seconds, d))
     jb = scan_job(d % 300, d % 3, d, "scan, over the quarter")
     call(*jb[0], **jb[1])
-print(f"{a.days} days in {time.monotonic() - t0:.0f}s", flush=True)
+print(f"{a.days} days in {time.monotonic() - t0:.0f}s; slowest plans: " + ", ".join(f"day {d} {s:.3f}s" for s, d in sorted(by_day, reverse=True)[:5]), flush=True)
 
 before = call("summary, alone", "GET", "/summary")
 ex = call("export", "GET", "/_test/export")
