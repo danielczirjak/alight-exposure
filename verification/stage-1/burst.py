@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""R16: 50 GET /summary in flight and 50 GET /_test/export in flight, each inside 1 s.
+"""R16: 50 GET /summary in flight, 50 GET /_test/export in flight, and 25 exports with 25 accepted writes, each inside 1 s.
 
     BASE_URL=http://127.0.0.1:8080 python3 burst.py [--days 180]
 
@@ -93,6 +93,57 @@ for name, path, headers in [("GET /summary", "/summary", {"Authorization": f"Bea
         if over or failed:
             bad.append(line)
         time.sleep(1)
+
+
+def post_once(version, gate):
+    c = http.client.HTTPConnection(u.hostname, u.port, timeout=120)
+    t0 = time.monotonic()
+    try:
+        c.connect()
+        gate.wait()
+        t0 = time.monotonic()
+        c.request("POST", "/releases", body=('{"package":"between","version":"%s","day":%d}' % (version, a.days)).encode(),
+                  headers={"Authorization": f"Bearer {FEED}", "Idempotency-Key": newkey(), "Content-Type": "application/json"})
+        r = c.getresponse()
+        r.read()
+        return time.monotonic() - t0, None, r.status, 0
+    except Exception as e:  # noqa: BLE001
+        return time.monotonic() - t0, None, repr(e), 0
+    finally:
+        c.close()
+
+
+for rnd in (1, 2, 3):
+    gate = threading.Barrier(50)
+    ex_out, wr_out = [], []
+    threads = []
+    for i in range(25):
+        threads.append(threading.Thread(target=lambda: ex_out.append(get_once("/_test/export", {}, gate))))
+        threads.append(threading.Thread(target=lambda i=i: wr_out.append(post_once(f"{rnd}.0.{i}", gate))))
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    parts, any_bad = [], False
+    for label, out, good in [("exports", ex_out, 200), ("writes", wr_out, 201)]:
+        ok = sorted(x[0] for x in out if x[2] == good)
+        failed = [x for x in out if x[2] != good]
+        over = sum(x > 1 for x in ok)
+        text = f"{label} {len(ok)} x {good}"
+        if ok:
+            text += f" max {ok[-1]:6.3f}s, {over} over 1s"
+        if label == "exports" and ok:
+            firsts = sorted(x[1] for x in out if x[2] == good)
+            text += f" (slowest first byte {firsts[-1]:6.3f}s)"
+        if failed:
+            text += f", FAILED {len(failed)}: {failed[0][2]}"
+        any_bad = any_bad or over or failed
+        parts.append(text)
+    line = f"25 exports + 25 writes #{rnd}: " + "; ".join(parts)
+    print(line, flush=True)
+    if any_bad:
+        bad.append(line)
+    time.sleep(1)
 
 print(f"\n{'FAIL' if bad else 'PASS'} [R16] summary and export with 50 in flight, against {lib.BASE_URL}")
 sys.exit(1 if bad else 0)

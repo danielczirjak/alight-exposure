@@ -82,3 +82,14 @@ def oversized_request_line_and_headers():
             wrong.append(p)
     expect(not wrong, "not answered with the JSON error shape:\n      " + "\n      ".join(wrong))
     want(request("GET", "/health"), 200, note="still serving")
+
+
+@check("R31")
+def a_request_line_without_a_version():
+    # Lead's ruling: an HTTP/1.1 status line with the JSON envelope (400 validation_failed), or the normal routed answer.
+    data = b"GET /summary\r\n\r\n"
+    out = exchange(data)
+    expect(out, "GET /summary with no version: the connection was closed with no answer")
+    expect(out.startswith(b"HTTP/1.1 "), f"no HTTP/1.1 status line: {out[:200]!r}")
+    p = problem("no version", data)
+    expect(p is None, p)
