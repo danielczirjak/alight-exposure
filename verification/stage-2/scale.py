@@ -214,6 +214,48 @@ for t in threads:
 for t in threads:
     t.join()
 
+
+
+# 50 plans of 30 shared slots in flight at once, for 50 new days, 2 ms apart so that they arrive in day order. A plan overtaken by
+# a later day answers 409 stale_time, which is correct; most must be real 201s. Bodies are streamed and not parsed.
+made = [0]
+
+
+def plan_once(i, gate):
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=120)
+    t0_ = time.monotonic()
+    try:
+        c.connect()
+        gate.wait()
+        time.sleep(0.002 * i)
+        t0_ = time.monotonic()
+        c.request("POST", "/plans", body='{"day": %d, "slots": 30}' % (DAYS + 1 + i),
+                  headers={"Authorization": "Bearer " + OPS, "Idempotency-Key": newkey(), "Content-Type": "application/json"})
+        r_ = c.getresponse()
+        head = r_.read(200)
+        while r_.read(1 << 20):
+            pass
+        times["plan, 50 in flight"].append((time.monotonic() - t0_, 1.0))
+        if r_.status == 201:
+            made[0] += 1
+        elif r_.status != 409 or b"stale_time" not in head:
+            problems.append(f"plan, 50 in flight: {r_.status} {head[:200]!r}")
+    except Exception as e:  # noqa: BLE001
+        problems.append(f"plan, 50 in flight: {type(e).__name__}: {e} after {time.monotonic() - t0_:.2f}s")
+    finally:
+        c.close()
+
+
+gate = threading.Barrier(width)
+threads = [threading.Thread(target=plan_once, args=(i, gate)) for i in range(width)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+print(f"plans in flight: {made[0]} of {width} computed, the rest stale_time", flush=True)
+if made[0] * 2 < width:
+    problems.append(f"only {made[0]} of {width} plans in flight were computed; inconclusive")
+
 before = call("summary, alone", "GET", "/summary")
 peak = None
 if not a.local:
