@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""T38: the stated time and memory limits at full volume, with stage-2 shapes. Run it alone on the machine.
+"""T38: the stated time and memory limits at full volume, with stage-2 shapes. Run it alone on the machine. It also times /dashboard and its assets (T60).
 
     python3 -B scale.py ../../stage-2                       # container at --cpus 2 --memory 3g
     python3 -B scale.py ../../stage-2 --no-clean            # the same, with no release outside every advisory (171,000 exposures)
@@ -16,6 +16,7 @@ import atexit
 import http.client
 import os
 import pathlib
+import re
 import signal
 import socket
 import subprocess
@@ -281,6 +282,45 @@ for t in threads:
 print(f"plans in flight: {made[0]} of {width} computed, the rest stale_time", flush=True)
 if made[0] * 2 < width:
     problems.append(f"only {made[0]} of {width} plans in flight were computed; inconclusive")
+
+# T60: the page and every same-origin file it names, at full volume: alone, then 50 in flight
+page = call("dashboard page, alone", "GET", "/dashboard", token=None)
+assets = []
+if page is not None and page.status == 200:
+    html = page.raw.decode("utf-8", "replace")
+    assets = sorted({u for u in re.findall(r"""(?:src|href)\s*=\s*["']([^"'#]+)["']""", html) if not re.match(r"[a-z]+:|//", u)})
+    assets = [u if u.startswith("/") else "/" + u for u in assets]
+    for u in assets:
+        call("dashboard asset, alone", "GET", u, token=None)
+    paths = ["/dashboard", *assets]
+
+
+    def page_once(path, gate):
+        c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=30)
+        t0_ = time.monotonic()
+        try:
+            c.connect()
+            gate.wait()
+            t0_ = time.monotonic()
+            c.request("GET", path)
+            r_ = c.getresponse()
+            r_.read()
+            times["dashboard + assets, 50 in flight"].append((time.monotonic() - t0_, 1.0))
+            if r_.status != 200:
+                problems.append(f"dashboard, 50 in flight: GET {path} -> {r_.status}")
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"dashboard, 50 in flight: {type(e).__name__}: {e}")
+        finally:
+            c.close()
+
+
+    gate = threading.Barrier(width)
+    threads = [threading.Thread(target=page_once, args=(paths[i % len(paths)], gate)) for i in range(width)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    print(f"dashboard: timed /dashboard and {assets}", flush=True)
 
 before = call("summary, alone", "GET", "/summary")
 peak = None

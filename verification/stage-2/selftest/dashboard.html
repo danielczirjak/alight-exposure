@@ -8,7 +8,7 @@
 </div>
 <script>
 const $ = id => document.querySelector(`[data-testid="${id}"]`);
-let token = null, generation = 0;
+let token = null, generation = 0, opened = false;
 const hide = () => { document.getElementById('fleet').hidden = true; $('exposures').replaceChildren(); };
 async function read(path) {
   const bytes = String.fromCharCode(...new TextEncoder().encode(token));
@@ -37,11 +37,12 @@ async function load() {
       }
       return row;
     }));
+    opened = true;
     document.getElementById('fleet').hidden = false;
   } catch (err) { if (mine !== generation) return; hide(); document.getElementById('net').hidden = false; }
 }
 $('dashboard-open').onclick = () => { token = $('dashboard-token').value; if (!token) { generation++; hide(); $('dashboard-error').hidden = false; return; } load(); };
-const again = () => { if (token === null) return; token = $('dashboard-token').value; load(); };
+const again = () => { if (!opened) return; token = $('dashboard-token').value; load(); };
 $('dashboard-refresh').onclick = again;
 $('exposures-ecosystem').onchange = again;
 </script>

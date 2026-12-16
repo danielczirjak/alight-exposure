@@ -262,6 +262,54 @@ def rows_keep_api_order_for_ids_a_script_would_reorder(page):
     shows_exactly(page, exps)
 
 
+@check("T61", "T33")
+def rows_for_ids_with_dots_colons_and_underscores(page):
+    # "exposure-{deployment_id}/{advisory_id}: One exposure's row", for any id matching ^[A-Za-z0-9_.:-]{1,64}$
+    deps_ = ["..", "a.b:c", "_"]
+    advs = ["_", "..", "a.b:c"]
+    lib.reset(fleet([dep(d) for d in deps_]))
+    lib.releases("libz", "1.0.0")
+    for a in advs:
+        want(lib.advisory(a, ranges=[rng(None, None)], severity=75), 201)
+    for d in deps_:
+        want(lib.scan(d, {"libz": "1.0.0"}), 200)
+    page.goto(lib.BASE_URL + "/dashboard")
+    open_with(page, OPS)
+    exps = expected_rows()
+    eq(len(exps), 9, "setup")
+    shows_exactly(page, exps)
+    wrong = []
+    for e in exps:
+        k = f"exposure-{e['deployment_id']}/{e['advisory_id']}"
+        wanted = {f"{k}-package": "plain libz", f"{k}-version": "1.0.0", f"{k}-due": str(e["fix_by"]), f"{k}-state": "open"}
+        got = {n: text(page, n) for n in wanted}
+        if got != wanted:
+            wrong.append(f"expected {wanted}\n        got      {got}")
+    expect(not wrong, "\n      ".join(wrong[:4]))
+
+
+@check("T62", "T42")
+def refresh_twice_with_the_first_answer_arriving_last(page):
+    # "dashboard-refresh: Reads the fleet again": what stays on screen is what the latest Refresh read
+    small_fleet()
+    page.goto(lib.BASE_URL + "/dashboard")
+    open_with(page, OPS)
+    shows_exactly(page, expected_rows())
+    holding = {"on": True}
+    pump = _hold(page, lambda u: urlsplit(u).path in ("/summary", "/exposures") and holding["on"], 2.5)
+    page.click(tid("dashboard-refresh"))
+    pump(0.8)
+    holding["on"] = False
+    want(lib.scan("d2", {"wren/libz": "1.4.0-rc.2+other", "libz": "1.0.0"}, day=16), 200)
+    page.click(tid("dashboard-refresh"))
+    pump(5.0)
+    exps = expected_rows()
+    eq(len(exps), 6, "setup: the second state has one more exposure")
+    eq(rows(page), [f"exposure-{e['deployment_id']}/{e['advisory_id']}" for e in exps], "rows after the first Refresh's answer arrived last")
+    s_ = lib.summary()
+    eq([text(page, "summary-day"), text(page, "summary-open-exposures")], [str(s_["day"]), str(s_["open_exposures"])], "summary after the first Refresh's answer arrived last")
+
+
 @check("T28")
 def the_token_input_is_a_text_input(page):
     small_fleet()
