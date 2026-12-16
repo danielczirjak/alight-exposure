@@ -119,6 +119,19 @@ class H(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         auth = self.headers.get("Authorization") or ""
         token = auth[7:] if auth.startswith("Bearer ") else None
+        if token is not None:
+            try:
+                token = token.encode("latin-1").decode("utf-8")
+            except UnicodeError:
+                pass
+        if self.path == "/dashboard":
+            page = (pathlib.Path(__file__).resolve().parent / "dashboard.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+            return
         with lock:
             if self.path == "/_test/export":
                 out = 200, encode()

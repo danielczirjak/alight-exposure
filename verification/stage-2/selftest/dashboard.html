@@ -1,0 +1,43 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>selftest</title>
+<input data-testid="dashboard-token" type="text"><button data-testid="dashboard-open">open</button><button data-testid="dashboard-refresh">refresh</button>
+<p data-testid="dashboard-error" hidden>That is not the ops token.</p><p id="net" hidden>Could not reach the service.</p>
+<select data-testid="exposures-ecosystem"><option value="">all</option><option>plain</option><option>wren</option><option>heron</option><option>crane</option></select>
+<div id="fleet" hidden>
+  <b data-testid="summary-day"></b> <b data-testid="summary-open-exposures"></b> <b data-testid="summary-overdue"></b> <b data-testid="summary-exploited-open"></b> <b data-testid="summary-risk"></b>
+  <div data-testid="exposures"></div>
+</div>
+<script>
+const $ = id => document.querySelector(`[data-testid="${id}"]`);
+let token = null;
+const hide = () => { document.getElementById('fleet').hidden = true; $('exposures').replaceChildren(); };
+async function read(path) {
+  const bytes = String.fromCharCode(...new TextEncoder().encode(token));
+  const r = await fetch(path, {headers: {Authorization: 'Bearer ' + bytes}});
+  const t = await r.text();
+  return [r.status, r.ok ? JSON.parse(t.replace(/("(?:[^"\\]|\\.)*")|(-?\d+)/g, (m, str, num) => str ? str : '"' + num + '"')) : null];
+}
+async function load() {
+  $('dashboard-error').hidden = true; document.getElementById('net').hidden = true;
+  try {
+    const [st, s] = await read('/summary');
+    if (st === 401 || st === 403) { hide(); $('dashboard-error').hidden = false; return; }
+    if (st !== 200) throw new Error(st);
+    const eco = $('exposures-ecosystem').value;
+    const [es, e] = await read('/exposures?limit=50' + (eco ? '&ecosystem=' + eco : ''));
+    if (es !== 200) throw new Error(es);
+    for (const [k, v] of [['day', s.day], ['open-exposures', s.open_exposures], ['overdue', s.overdue], ['exploited-open', s.exploited_open], ['risk', s.risk]]) $('summary-' + k).textContent = v;
+    $('exposures').replaceChildren(...e.exposures.map(x => {
+      const row = document.createElement('div'), id = `exposure-${x.deployment_id}/${x.advisory_id}`;
+      row.dataset.testid = id;
+      for (const [k, v] of [['package', x.ecosystem + ' ' + x.package], ['version', x.version], ['due', x.fix_by], ['state', x.exploited ? 'exploited' : x.overdue ? 'overdue' : 'open']]) {
+        const c = document.createElement('span'); c.dataset.testid = `${id}-${k}`; c.textContent = v; row.append(c, ' ');
+      }
+      return row;
+    }));
+    document.getElementById('fleet').hidden = false;
+  } catch (err) { hide(); document.getElementById('net').hidden = false; }
+}
+$('dashboard-open').onclick = () => { token = $('dashboard-token').value; if (!token) { hide(); $('dashboard-error').hidden = false; return; } load(); };
+$('dashboard-refresh').onclick = load;
+$('exposures-ecosystem').onchange = () => { if (token) load(); };
+</script>
