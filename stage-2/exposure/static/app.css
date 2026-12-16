@@ -41,7 +41,8 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px s
 .list-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
              margin-bottom: 10px; }
 .list-head h2 { margin: 0; font-size: 1.1rem; }
-.filter { display: flex; align-items: center; gap: 8px; }
+.filter { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.access .filter label { display: inline; margin: 0; font-weight: 600; }
 .filter select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #b8c0cc; }
 .row { display: grid; grid-template-columns: 1.1fr 1.1fr 1.4fr 1fr .8fr .8fr; gap: 10px;
        padding: 9px 6px; border-bottom: 1px solid var(--line); align-items: center; }

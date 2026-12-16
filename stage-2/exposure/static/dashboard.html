@@ -22,6 +22,16 @@
         <button id="open" data-testid="dashboard-open" type="submit">Open</button>
         <button id="refresh" data-testid="dashboard-refresh" type="button">Refresh</button>
       </div>
+      <div class="filter">
+        <label for="ecosystem">Ecosystem</label>
+        <select id="ecosystem" data-testid="exposures-ecosystem">
+          <option value="">All ecosystems</option>
+          <option value="plain">plain</option>
+          <option value="wren">wren</option>
+          <option value="heron">heron</option>
+          <option value="crane">crane</option>
+        </select>
+      </div>
       <p id="token-help" class="help">The token is sent only to this service, exactly as typed.</p>
     </form>
 
@@ -42,16 +52,6 @@
       <div class="panel list">
         <div class="list-head">
           <h2>Open exposures</h2>
-          <div class="filter">
-            <label for="ecosystem">Ecosystem</label>
-            <select id="ecosystem" data-testid="exposures-ecosystem">
-              <option value="">All ecosystems</option>
-              <option value="plain">plain</option>
-              <option value="wren">wren</option>
-              <option value="heron">heron</option>
-              <option value="crane">crane</option>
-            </select>
-          </div>
         </div>
         <div class="table" role="table" aria-label="Open exposures">
           <div class="row head" role="row">
