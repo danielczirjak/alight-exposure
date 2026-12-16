@@ -51,14 +51,18 @@ def make_handler(service: Service):
                 return
             path, _, query = self.path.partition("?")
             headers = {k.lower(): val for k, val in self.headers.items()}
+            content_type = "application/json"
             try:
-                status, data = service.handle(method, path, query, headers, body)
+                answer = service.handle(method, path, query, headers, body)
+                status, data = answer[0], answer[1]
+                if len(answer) > 2:              # the dashboard's page and assets
+                    content_type = answer[2]
             except Exception:  # pylint: disable=broad-except
                 traceback.print_exc(file=sys.stderr)
                 status, data = 500, INTERNAL
-            self._send(status, data)
+            self._send(status, data, content_type)
 
-        def _send(self, status, data):
+        def _send(self, status, data, content_type="application/json"):
             if self.request_version not in ("HTTP/1.0", "HTTP/1.1"):
                 # A request line without a version is read as HTTP/0.9, for which the stdlib
                 # writes no status line or headers: answer as HTTP/1.1 and close.
@@ -66,7 +70,7 @@ def make_handler(service: Service):
                 self.close_connection = True
             self.send_response(status)
             if data is not None:
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data) if data else 0))
             self._headers_buffer.append(b"\r\n")
             body = data if data and self.command != "HEAD" else b""

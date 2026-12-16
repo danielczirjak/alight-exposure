@@ -10,7 +10,7 @@ import os
 import threading
 from urllib.parse import parse_qs, unquote
 
-from . import ops, transfer, validate as v
+from . import dashboard, ops, transfer, validate as v
 from .errors import ApiError, invalid, not_found
 from .model import State, team_caller
 from .planner import DEFAULT_POLICY, POLICIES
@@ -76,6 +76,10 @@ class Service:
         seg = req.segments
         if method == "GET" and seg == ["health"]:
             return OK, encode({"status": "ok"})
+        if method == "GET" and seg and seg[0] == "dashboard":
+            found = dashboard.asset(seg[1:])         # no token: the page reads with the typed one
+            if found is not None:
+                return (OK,) + found
         route = self._route(method, seg)
         if route is None:
             return 404, encode(not_found("no such endpoint").body())

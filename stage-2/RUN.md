@@ -33,6 +33,7 @@ To run without Docker (Python 3.12 or newer): `PORT=8080 EXPOSURE_DATA=/tmp/expo
 | `exposure/model.py` | In-memory state: deployments, releases (by order key, text as released), yanks, freezes, advisories, exposures, plans, tokens |
 | `exposure/planner.py` | Plan policies with slot counting; the stage-2 starting policy, exact |
 | `exposure/store.py` | SQLite persistence: the reset body and one fsync'd log row per remembered request |
+| `exposure/dashboard.py`, `exposure/static/` | `GET /dashboard` and its two same-origin assets (`dashboard.html`, `app.css`, `app.js`); the page reads the fleet in the browser with the typed token |
 | `exposure/transfer.py` | `/_test/export`, `/_test/import` (this service's format 3 and the stage-1 format 2) and the replay that rebuilds state from the log |
 
 How it holds the rules:
@@ -63,6 +64,16 @@ How it holds the rules:
   must give its recorded status and answer digest (era 1: stage 1's answer, ecosystems
   aside), each plan must keep rules 3 and 4, and the result must equal the snapshot. A
   stage-1 export (format 2) imports the same way, every package in plain.
+
+## Dashboard
+
+`GET /dashboard` (no token) serves a page that reads `GET /summary` and then
+`GET /exposures?limit=50[&ecosystem=…]` with the token typed into it, sent as its UTF-8 bytes
+and never trimmed. A 401 or 403 from `/summary` shows `dashboard-error` and hides the fleet;
+a network failure or 5xx shows `dashboard-failure` instead. Summary, rows and messages are
+drawn once, after both reads, and only if no newer open, refresh or filter change has started
+since. Numbers are parsed as text, so days and risk stay exact at any size. The rows container
+holds rows only; loading, empty and "first 50" notes sit beside it.
 
 ## Planner
 
