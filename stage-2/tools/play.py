@@ -66,7 +66,7 @@ class Local:
 
 
 def play(seed: int, policy: str, sizes: dict) -> dict:
-    with tempfile.TemporaryDirectory(dir="/dev/shm" if os.path.isdir("/dev/shm") else None) as d:
+    with tempfile.TemporaryDirectory() as d:
         service = Local(policy, d)
         played = world.World(world.make_quarter(seed, **sizes), service, 2)
         started = time.monotonic()

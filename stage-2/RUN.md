@@ -83,10 +83,21 @@ slot; each `plain` upgrade takes its own. A plan never upgrades a deployment out
 windows or frozen on the day, and never moves to a yanked release. Upgrades are listed by
 (deployment, ecosystem, package) and name each release as it was released.
 
-The planner is for now the stage-2 starting policy, exactly (`starting_reference` walks every
-exposure as the spec words it; `starting_policy` gives the same plans from per-group caches:
-while slots remain each group is decided at its best closable exposure, and once they are full
-only versions already in the plan can join, at no cost).
+The default planner (`shared_policy` in `exposure/planner.py`) picks slots by the weight they
+remove. An open exposure's value is the weight it would keep until its deployment's next
+allowed day (in its windows and not frozen) plus 5 days. A non-plain (package, release) slot is
+worth the summed gain of every eligible deployment it would move; the release is the package's
+newest one outside every advisory when there is one (it closes everything and opens nothing),
+otherwise the candidate among the open advisories' closing versions and the newest release
+that gains most. A plain upgrade is a slot of its own. Slots are taken greedily by gain
+(a pick removes its deployments from the package's other candidates); if slots remain once
+nothing gains, closing upgrades are added (free ones into versions already in the plan first)
+until rule 4 is met.
+
+`EXPOSURE_PLANNER=starting` selects the stage-2 starting policy, exactly
+(`starting_reference` walks every exposure as the spec words it; `starting_policy` gives the
+same plans from per-group caches). Import and restart never run a planner: old plans replay
+from their stored upgrades.
 
 ## How to verify
 
@@ -100,7 +111,7 @@ working folder; the play and equivalence tools find the simulator through `WORLD
 | Supplied checks (suites 1 and 2, and 3 as the overshoot) | from the working folder: `<venv>/bin/python -m harness run --track exposure --repo <this repo> --stage 2 --out <new folder>` |
 | Version grammars and orders | `python3 -m unittest discover -s stage-2/tests` |
 | Stage-1 exports import and repeat their answers (T25) | make fixtures with `stage-2/tools/stage1_fixtures.py` against a stage-1 container, then `python3 stage-2/tools/era_check.py --url http://127.0.0.1:8080 --fixtures DIR` |
-| Planner on sample quarters (`world_2.audit` each) | `<venv>/bin/python -B stage-2/tools/play.py --seeds 1,2,3 --policies starting,default` |
+| Default planner against the starting policy (`world_2.audit` each) | `<venv>/bin/python -B stage-2/tools/play.py --seeds 1,2,3,4,5 --policies starting,default` (add `--largest` for the largest quarter) |
 | Cached planner equals its reference | `<venv>/bin/python -B stage-2/tools/plan_equivalence.py --seeds 1,2,3` |
 | Independent black-box checks | `cd verification/stage-2` and see its README |
 

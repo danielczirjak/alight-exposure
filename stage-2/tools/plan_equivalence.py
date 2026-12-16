@@ -3,8 +3,9 @@
     <harness venv python> -B tools/plan_equivalence.py --seeds 1,2,3 [--largest]
 
 Plays world_2 sample quarters in-process (see tools/play.py). On every plan day it computes
-each policy both ways (cached and reference, both with slots and with 1000 slots) and stops at
-the first difference. Not part of the image.
+each policy that has a reference version both ways (cached and reference, at 0, 1, the day's
+and 1000 slots) and stops at the first difference; the quarter itself is played with the
+default planner. Not part of the image.
 """
 import argparse
 import os
@@ -19,7 +20,7 @@ checked = {"plans": 0}
 
 
 def checking(name):
-    cached, reference = planner.POLICIES[name], planner.REFERENCES[name]
+    cached = planner.POLICIES[name]
 
     def policy(state, day, slots):
         for want in {0, 1, slots, 1000}:
@@ -31,7 +32,6 @@ def checking(name):
                              f"cached    {got[:5]}...\nreference {ref[:5]}...")
             checked["plans"] += 1
         return cached(state, day, slots)
-    del reference
     return policy
 
 

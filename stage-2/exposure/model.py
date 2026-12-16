@@ -382,9 +382,10 @@ class PackageIndex:
     by bisect, so building costs O(advisories x ranges + releases):
 
     - `closing(adv, running)`: the oldest such release newer than `running` outside the
-      advisory; `holds(adv, i)` and `inside(version)` answer from the spans.
+      advisory; `holds(adv, i)` and `inside(version)` answer from the spans;
+    - `clean`: the allowed releases outside every advisory, oldest first.
     """
-    __slots__ = ("version", "releases", "spans", "planning", "_inside")
+    __slots__ = ("version", "releases", "spans", "clean", "planning", "_inside")
 
     def __init__(self, state: "State", package, version: int):
         self.version = version
@@ -408,6 +409,17 @@ class PackageIndex:
                 else:
                     merged.append((start, end))
             self.spans[adv_id] = merged
+        cover = [0] * (count + 1)
+        for merged in self.spans.values():
+            for start, end in merged:
+                cover[start] += 1
+                cover[end] -= 1
+        holding, clean = 0, []
+        for position in range(count):
+            holding += cover[position]
+            if holding == 0:
+                clean.append(releases[position])
+        self.clean = clean      # allowed releases outside every advisory, oldest first
         self.planning = {}      # the planner's per-(running version, open advisories) results
         self._inside = {}
 
