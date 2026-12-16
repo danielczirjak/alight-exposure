@@ -16,3 +16,11 @@ only to show that the checks pass against something that follows the spec; it is
 
 `test_14_forged.py` edits a real export and recomputes its digest, so it needs the product's export format and does
 not pass against the stub.
+
+## Known limitations
+
+- An export that is rewritten so that it is consistent in every respect (current records, scan and change records,
+  remembered answers) and then given a correctly recomputed digest is indistinguishable from one the service produced,
+  because there is no secret (a secret would break import across builds). No check asserts that it is refused. Single-field
+  edits with a recomputed digest are asserted to be refused (`test_14_forged.py`).
+- Power loss is out of scope: durability is checked with SIGKILL only.

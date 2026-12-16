@@ -103,19 +103,51 @@ def correctly_digested_forgeries_of_an_invariant_are_refused():
     want(request("POST", "/_test/import", raw=raw), 204, note="control: the unedited export still imports")
 
 
-@check("R88")
-def an_edit_that_keeps_every_invariant_is_still_not_a_document_the_service_produced():
+def single_field_edits():
+    def dep_row(s):
+        return next(d for d in s["deployments"] if d[0] == "d1")
+
+    def adv(s):
+        return next(a for a in s["advisories"] if a["advisory_id"] == "A1")
+
+    yield "criticality of d2, never changed, 2 -> 4", lambda s: next(d for d in s["deployments"] if d[0] == "d2").__setitem__(2, 4)
+    yield "windows of d2, never changed, -> [2]", lambda s: next(d for d in s["deployments"] if d[0] == "d2").__setitem__(3, [2])
+    yield "criticality of d1, after a recorded change to 5, 5 -> 4", lambda s: dep_row(s).__setitem__(2, 4)
+    yield "windows of d1, after a recorded change to [1,4], -> [1,5]", lambda s: dep_row(s).__setitem__(3, [1, 5])
+    yield "running version of d1 1.0.0 -> 1.1.0 (released, same exposures)", lambda s: dep_row(s)[4][0].__setitem__(1, "1.1.0")
+    yield "last_scan_day of d1 4 -> 3", lambda s: dep_row(s).__setitem__(5, 3)
+    yield "severity of A1 75 -> 76 (same fix-by band)", lambda s: adv(s).__setitem__("severity", 76)
+    yield "likelihood of A1 120 -> 121", lambda s: adv(s).__setitem__("likelihood", 121)
+    yield "published_day of A1 2 -> 1", lambda s: adv(s).__setitem__("published_day", 1)
+    yield "exploited_day of A1 6 -> 5", lambda s: adv(s).__setitem__("exploited_day", 5)
+    yield "slots of the day-7 plan 3 -> 4", lambda s: s["plans"][0].__setitem__("slots", 4)
+
+
+@check("R88", "R86")
+def a_single_field_edit_is_refused_even_with_the_digest_recomputed():
     # §13: "An import of a document the service did not produce is 422 validation_failed and changes nothing."
+    # Lead's ruling: single-field edits must break an invariant. A rewrite that is consistent in every
+    # respect (records and remembered answers included) is a known limitation and is not asserted.
+    releases("libz", "1.0.0", "1.1.0", "1.2.0", day=1)
+    want(advisory("A1", day=2), 201)
+    want(scan("d1", {"libz": "1.0.0"}, day=4), 200)
+    want(change("d1", day=5, criticality=5, windows=[1, 4]), 200)
+    want(exploited("A1", day=6), 200)
+    want(plan(7, 3), 201)
     raw = want(request("GET", "/_test/export"), 200).raw
     doc = json.loads(raw)
     digest = next((f for f in schemes() if "state" in doc and f(doc["state"]) == doc.get("digest")), None)
     if digest is None:
-        return                      # no client can recompute the digest, so this forgery cannot be made
-    bad = copy.deepcopy(doc)
-    row = next(d for d in bad["state"]["deployments"] if d[0] == "d1")
-    row[2] = 4                      # criticality 3 -> 4: every value and every invariant still holds
-    bad["digest"] = digest(bad["state"])
-    r = request("POST", "/_test/import", bad)
-    expect((r.status, r.code) == (422, "validation_failed"),
-           f"d1's criticality edited 3 -> 4 and the unkeyed sha256 recomputed by the client: expected 422 validation_failed, got {r!r}; "
-           f"d1 is now {get('/deployments/d1')!r}")
+        return                      # no client can recompute the digest, so these forgeries cannot be made
+    wrong = []
+    for label, fn in single_field_edits():
+        bad = copy.deepcopy(doc)
+        fn(bad["state"])
+        expect(bad["state"] != doc["state"], f"edit {label!r} edited nothing")
+        bad["digest"] = digest(bad["state"])
+        r = request("POST", "/_test/import", bad)
+        if (r.status, r.code) != (422, "validation_failed"):
+            wrong.append(f"{label}: expected 422 validation_failed, got {r!r}")
+            want(request("POST", "/_test/import", raw=raw), 204, note="restore after an accepted edit")
+    expect(not wrong, f"{len(wrong)} of {len(list(single_field_edits()))} single-field edits were not refused:\n      " + "\n      ".join(wrong))
+    want(request("POST", "/_test/import", raw=raw), 204, note="control: the unedited export still imports")
