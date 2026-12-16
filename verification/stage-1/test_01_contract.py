@@ -6,7 +6,9 @@ from lib import *
 
 @check("R30")
 def health_needs_no_token():
-    want(request("GET", "/health"), 200)
+    r = want(request("GET", "/health"), 200)
+    # §4 fixes the 200; the body is what harness/docker_driver.py wait_healthy requires before it counts as healthy
+    expect(isinstance(r.json, dict) and r.json.get("status") == "ok", f'/health body must be JSON with "status": "ok", got {r!r}')
 
 
 @check("R31")

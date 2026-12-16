@@ -235,7 +235,7 @@ class Model:
         url = urlsplit(target)
         path = url.path
         if path == "/health":
-            return 200, {}
+            return 200, {"status": "ok"}
         if path == "/_test/reset":
             try:
                 body = json.loads(raw)

@@ -71,7 +71,8 @@ class Service:
     def wait(self, t0):
         while True:
             try:
-                if lib.request("GET", "/health", base=self.url, timeout=2).status == 200:
+                r = lib.request("GET", "/health", base=self.url, timeout=2)
+                if r.status == 200 and isinstance(r.json, dict) and r.json.get("status") == "ok":
                     self.startup = time.monotonic() - t0
                     lib.BASE_URL = self.url
                     return
