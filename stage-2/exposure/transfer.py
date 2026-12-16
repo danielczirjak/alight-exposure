@@ -21,7 +21,9 @@ every plan must keep rules 3 and 4 in the state of its day, and the replayed sta
 the snapshot sections, so editing any one field breaks one of these checks.
 
 Import also takes a stage-1 export (version 2, stage-1/ at 46d5a61): its rows replay as era 1,
-every package in plain, and the stage-1 snapshot sections are checked in stage 1's layout.
+every package in plain, and the stage-1 snapshot sections are checked in stage 1's layout. An
+era-1 row must be a request stage 1 accepts: one of its seven POSTs, with no "ecosystem"
+field anywhere, so its versions are plain versions.
 """
 import hashlib
 import json
@@ -252,6 +254,8 @@ def _replay_one(state: State, entry, text, verify: bool):
     if route is None or ops.role_of(caller) not in route[1]:
         _fail(f"{caller} cannot POST {path}")
     operation, _roles = route
+    if era == 1 and (operation not in STAGE1_OPERATIONS or _names_ecosystem(entry[3])):
+        _fail(f"{path} with key {key!r} is not a request stage 1 accepts")
 
     def recorded_plan(plan_state, day, slots):
         if era == 1:
@@ -286,6 +290,23 @@ def _replay_one(state: State, entry, text, verify: bool):
     if not isinstance(payload, list) or len(payload) != (2 if plan_row else 1) \
             or payload[0] != hashlib.sha256(data).hexdigest():
         _fail(f"{path} with key {key!r} does not give its recorded answer")
+
+
+# What a stage-1 service accepts: its seven POSTs, every package in plain (no "ecosystem"
+# anywhere, so versions are read as plain versions), under the same body rules.
+STAGE1_OPERATIONS = frozenset((ops.post_release, ops.post_advisory, ops.post_exploited,
+                               ops.post_scan, ops.post_change, ops.post_token, ops.post_plan))
+
+
+def _names_ecosystem(body) -> bool:
+    """Whether a body (or a scan's package entries) carries an "ecosystem" field."""
+    if not isinstance(body, dict):
+        return False
+    if "ecosystem" in body:
+        return True
+    packages = body.get("packages")
+    return isinstance(packages, list) and any(
+        isinstance(item, dict) and "ecosystem" in item for item in packages)
 
 
 def check_plan(state: State, day: int, slots: int, rows) -> None:
