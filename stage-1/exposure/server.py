@@ -63,24 +63,37 @@ def make_handler(service: Service):
                 self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data) if data else 0))
             self._headers_buffer.append(b"\r\n")
-            if data:
+            if data and self.command != "HEAD":
                 self._headers_buffer.append(data)   # headers and body in one write
             self.flush_headers()
 
-        def do_GET(self):  # noqa: N802
-            self._serve("GET")
+        def __getattr__(self, name):
+            # Every method (HEAD, OPTIONS, TRACE, any token) goes through the router, so an
+            # unrouted one answers 404 not_found in the error envelope.
+            if name.startswith("do_"):
+                return lambda: self._serve(name[3:])
+            raise AttributeError(name)
 
-        def do_POST(self):  # noqa: N802
-            self._serve("POST")
-
-        def do_PUT(self):  # noqa: N802
-            self._serve("PUT")
-
-        def do_DELETE(self):  # noqa: N802
-            self._serve("DELETE")
-
-        def do_PATCH(self):  # noqa: N802
-            self._serve("PATCH")
+        def send_error(self, code, message=None, explain=None):
+            """The standard library's protocol errors (bad request line, oversized header,
+            unsupported version, ...) in the JSON error envelope, never HTML."""
+            name = "not_found" if code == 404 else "validation_failed" if code < 500 \
+                else "unsupported"
+            body = json.dumps({"error": {"code": name,
+                                         "message": message or explain or "bad request"}})
+            data = body.encode("utf-8", "replace")
+            self.close_connection = True
+            try:
+                self.send_response(code, message)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Connection", "close")
+                self._headers_buffer.append(b"\r\n")
+                if self.command != "HEAD" and code >= 200 and code not in (204, 304):
+                    self._headers_buffer.append(data)
+                self.flush_headers()
+            except OSError:
+                pass
 
     return Handler
 
