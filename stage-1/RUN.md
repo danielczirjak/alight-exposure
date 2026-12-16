@@ -69,6 +69,11 @@ and differs from §14 in two ways:
 All candidate groups that some upgrade would close are ranked, so a plan only uses fewer than
 `slots` when no closing upgrade is left (rule 4).
 
+Both planners read a per-(deployment, package) cache that is rebuilt only when a scan, release,
+advisory or exploit flag touches it, so a plan costs one lookup per group (about 5 ms at
+180,000 open exposures). `starting_reference` and `risk_reference` compute the same plans
+directly; `tools/plan_equivalence.py` checks that the two agree on every day of sample quarters.
+
 Measure it against §14 on sample quarters, in-process, with the harness venv:
 `<venv>/bin/python -B tools/play.py --seeds 1,2,3,4,5 --policies starting,default`
 (`tools/` is not copied into the image).

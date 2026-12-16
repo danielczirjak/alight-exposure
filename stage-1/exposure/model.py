@@ -131,6 +131,12 @@ class State:
         self.remembered = {}        # (caller, key) -> (path, body digest, status, body bytes)
         self._closing = {}          # (advisory id, version tuple) -> version tuple or None
         self._containing = {}       # (package, version tuple) -> advisory ids whose ranges hold it
+        # Change counters for the planner's caches: a deployment's counter moves when what it
+        # runs or its open exposures change, a package's when its releases, advisories or
+        # exploit flags do.
+        self.dep_version = {}
+        self.pkg_version = {}
+        self.plan_cache = {}
         self.reset_body = None      # the accepted reset body
         self.log = []               # canonical JSON text of [caller, key, path, body, status, response]
         self._log_digest = hashlib.sha256(b'{"_log":[')
@@ -169,17 +175,27 @@ class State:
         bisect.insort(self.release_versions.setdefault(package, []), parse_version(version))
         self.release_day[(package, version)] = day
         self._closing = {}
+        self._bump_package(package)
 
     def add_advisory_record(self, adv: Advisory):
         self.advisories[adv.advisory_id] = adv
         self.advs_by_package.setdefault(adv.package, []).append(adv.advisory_id)
         self._containing = {}
+        self._bump_package(adv.package)
+
+    def _bump_package(self, package: str):
+        self.pkg_version[package] = self.pkg_version.get(package, 0) + 1
+
+    def _bump_deployment(self, dep_id: str):
+        self.dep_version[dep_id] = self.dep_version.get(dep_id, 0) + 1
 
     def set_exposure(self, dep_id: str, adv_id: str, exposure: Exposure):
         self.exposures.setdefault(dep_id, {})[adv_id] = exposure
+        self._bump_deployment(dep_id)
 
     def drop_exposure(self, dep_id: str, adv_id: str):
         del self.exposures[dep_id][adv_id]
+        self._bump_deployment(dep_id)
 
     def record(self, caller, key, path, body, digest, status, data: bytes, text=None):
         """Remember a response for (caller, key) and append the request to the log."""
@@ -294,6 +310,7 @@ class State:
 
     def flag_exploited(self, adv: Advisory, day: int):
         adv.exploited_day = day
+        self._bump_package(adv.package)
 
     def scan(self, dep: Deployment, packages: dict, day: int):
         """The scan replaces what the deployment runs; exposures follow rule 2 from it."""
@@ -304,6 +321,7 @@ class State:
             self.deps_by_package.setdefault(name, set()).add(dep.deployment_id)
         dep.set_packages(packages)
         dep.last_scan_day = day
+        self._bump_deployment(dep.deployment_id)
 
         current = self.exposures.setdefault(dep.deployment_id, {})
         for adv_id in list(current):
