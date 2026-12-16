@@ -1,0 +1,93 @@
+"""A throwaway HTTP front for model.py, used only to prove the checks themselves run and
+pass against something that follows the spec. Not product code, not a reference design.
+
+usage: python3 stub.py PORT
+"""
+import copy
+import hashlib
+import json
+import pathlib
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from model import Model  # noqa: E402
+
+model, lock = Model(), threading.Lock()
+FIELDS = ["teams", "deps", "tokens", "held", "releases", "advisories", "open", "plans", "day", "memory"]
+
+
+def encode():
+    s = {
+        "deps": model.deps, "tokens": model.tokens, "held": sorted(model.held),
+        "teams": sorted(model.teams), "advisories": model.advisories, "day": model.day,
+        "releases": {k: sorted(v) for k, v in model.releases.items()},
+        "open": [[d, a, e] for (d, a), e in model.open.items()],
+        "plans": [[d, p] for d, p in model.plans.items()],
+        "memory": [[c, k, list(v)] for (c, k), v in model.memory.items()],
+    }
+    text = json.dumps(s, sort_keys=True)
+    return {"state": s, "digest": hashlib.sha256(text.encode()).hexdigest()}
+
+
+def decode(doc):
+    if not isinstance(doc, dict) or set(doc) != {"state", "digest"}:
+        raise ValueError
+    if hashlib.sha256(json.dumps(doc["state"], sort_keys=True).encode()).hexdigest() != doc["digest"]:
+        raise ValueError
+    s = copy.deepcopy(doc["state"])
+    model.deps, model.tokens, model.held = s["deps"], s["tokens"], set(s["held"])
+    model.teams, model.advisories, model.day = set(s["teams"]), s["advisories"], s["day"]
+    model.releases = {k: set(v) for k, v in s["releases"].items()}
+    model.open = {(d, a): e for d, a, e in s["open"]}
+    model.plans = {d: p for d, p in s["plans"]}
+    model.memory = {(c, k): tuple(v) for c, k, v in s["memory"]}
+
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+
+    def log_message(self, *a):
+        pass
+
+    def answer(self, status, obj):
+        data = b"" if obj is None else json.dumps(obj).encode()
+        self.send_response(status)
+        if status != 204:
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.go("GET")
+
+    def do_POST(self):
+        self.go("POST")
+
+    def go(self, method):
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        auth = self.headers.get("Authorization") or ""
+        token = auth[7:] if auth.startswith("Bearer ") else None
+        with lock:
+            if self.path == "/_test/export":
+                out = 200, encode()
+            elif self.path == "/_test/import":
+                try:
+                    decode(json.loads(raw))
+                    out = 204, None
+                except (ValueError, KeyError, TypeError):
+                    out = 422, {"error": {"code": "validation_failed", "message": "bad document"}}
+            else:
+                out = model.handle(method, self.path, token, self.headers.get("Idempotency-Key"), raw)
+            out = out[0], copy.deepcopy(out[1])
+        self.answer(*out)
+
+
+class S(ThreadingHTTPServer):
+    request_queue_size = 256
+
+
+S(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
