@@ -38,7 +38,8 @@ class Store:
             db.execute("INSERT INTO log (entry) VALUES (?)", (entry,))
             db.execute("COMMIT")
         except BaseException:
-            db.execute("ROLLBACK")
+            if db.in_transaction:          # SQLite may already have rolled back (disk full)
+                db.execute("ROLLBACK")
             raise
 
     def replace(self, reset_text: str, entries):
@@ -52,5 +53,6 @@ class Store:
                            ((i, e) for i, e in enumerate(entries, 1)))
             db.execute("COMMIT")
         except BaseException:
-            db.execute("ROLLBACK")
+            if db.in_transaction:          # SQLite may already have rolled back (disk full)
+                db.execute("ROLLBACK")
             raise
