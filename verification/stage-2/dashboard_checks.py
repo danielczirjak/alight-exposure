@@ -151,6 +151,26 @@ def refresh_before_any_open_shows_nothing_of_the_fleet(page):
     eq(fleet_visible(page), [], "the ops token was typed and Refresh pressed, but dashboard-open never was")
 
 
+@check("T31", "T34")
+def the_filter_is_usable_before_open_and_after_a_refusal_and_reads_nothing_by_itself(page):
+    small_fleet()
+    reads = []
+    page.on("request", lambda q: reads.append(q.url) if urlsplit(q.url).path in ("/summary", "/exposures") else None)
+    page.goto(lib.BASE_URL + "/dashboard")
+    page.fill(tid("dashboard-token"), OPS)
+    page.select_option(tid("exposures-ecosystem"), "heron", timeout=3000)
+    time.sleep(1.5)
+    eq(reads, [], "choosing an ecosystem before dashboard-open must read nothing")
+    eq(fleet_visible(page), [], "and show nothing")
+    page.click(tid("dashboard-open"))
+    shows_exactly(page, expected_rows("heron"))
+    open_with(page, "nobody")
+    until("dashboard-error did not appear", lambda: error_shown(page))
+    page.select_option(tid("exposures-ecosystem"), "crane", timeout=3000)
+    time.sleep(1.0)
+    eq(fleet_visible(page), [], "choosing an ecosystem after a refusal must not show the fleet")
+
+
 @check("T28")
 def the_token_input_is_a_text_input(page):
     small_fleet()

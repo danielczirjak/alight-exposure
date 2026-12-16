@@ -2,6 +2,7 @@
 """T38: the stated time and memory limits at full volume, with stage-2 shapes. Run it alone on the machine.
 
     python3 -B scale.py ../../stage-2                       # container at --cpus 2 --memory 3g
+    python3 -B scale.py ../../stage-2 --no-clean            # the same, with no release outside every advisory (171,000 exposures)
     python3 -B scale.py ../../stage-2 --local --small       # smoke test of the script only
 
 20 teams, 300 deployments each running the same 30 wren, heron and crane packages, 100 packages in four ecosystems, 3,000 releases
@@ -33,6 +34,8 @@ ap = argparse.ArgumentParser()
 ap.add_argument("stage_dir")
 ap.add_argument("--local", action="store_true")
 ap.add_argument("--small", action="store_true")
+ap.add_argument("--env", action="append", default=[], help="K=V for the service, e.g. EXPOSURE_PLANNER=starting")
+ap.add_argument("--no-clean", action="store_true", help="19 advisories a package, each closed by a different release, and one holding every newer release")
 a = ap.parse_args()
 stage = pathlib.Path(a.stage_dir).resolve()
 N_DEPS, N_ADV, DAYS = (20, 60, 6) if a.small else (300, 600, 180)
@@ -89,7 +92,7 @@ else:
         docker("rm", "-f", "-v", NAME, ok=False)
         docker("image", "rm", "-f", TAG, ok=False)
 
-    docker("run", "-d", "--name", NAME, "--cpus", "2", "--memory", "3g", "-e", "PORT=8080", "-p", f"127.0.0.1:{PORT}:8080", TAG)
+    docker("run", "-d", "--name", NAME, "--cpus", "2", "--memory", "3g", "-e", "PORT=8080", *[x for kv in a.env for x in ("-e", kv)], "-p", f"127.0.0.1:{PORT}:8080", TAG)
 healthy_after(time.monotonic())
 
 times, problems = defaultdict(list), []
@@ -130,11 +133,20 @@ def release_rows():
             yield {"ecosystem": e, "package": p, "version": f"{v}.0.0" if e == "plain" else text(e, v), "day": 0}
 
 
+def ranges_for(i):
+    eco = shared[i % 30][0]
+    if not a.no_clean:
+        return [rng(None, text(eco, 30))]
+    nth = i // 30
+    return [rng(text(eco, 2), None)] if nth == 19 else [rng(None, text(eco, 10 + nth))]
+
+
+OPEN = N_DEPS * (30 * 19 if a.no_clean else N_ADV)
 with ThreadPoolExecutor(20) as ex:
     list(ex.map(lambda b: call("release", "POST", "/releases", b, FEED), list(release_rows())))
     # versions 1..29 are inside every advisory's range; 30 closes them all
     list(ex.map(lambda i: call("advisory", "POST", "/advisories", {"advisory_id": f"ADV-{i:04}", "ecosystem": shared[i % 30][0], "package": shared[i % 30][1],
-                "ranges": [rng(None, text(shared[i % 30][0], 30))], "severity": i % 101, "likelihood": 100, "day": 0}, FEED), range(N_ADV)))
+                "ranges": ranges_for(i), "severity": i % 101, "likelihood": 100, "day": 0}, FEED), range(N_ADV)))
     list(ex.map(lambda d: call("scan", "POST", f"/deployments/{d['deployment_id']}/scans",
                 {"day": 0, "packages": [{"ecosystem": e, "package": p, "version": text(e, 1)} for e, p in shared]}, SCAN), deps))
     list(ex.map(lambda x: call("yank", "POST", "/yanks", {"ecosystem": x[0][0], "package": x[0][1], "version": text(x[0][0], x[1]), "day": 0}, FEED),
@@ -143,8 +155,8 @@ with ThreadPoolExecutor(20) as ex:
                 range(40 if a.small else 1500)))
 
 s = call("summary, alone", "GET", "/summary")
-if s is not None and s.status == 200 and s.json["open_exposures"] != N_DEPS * N_ADV // (1 if a.small else 1):
-    problems.append(f"expected {N_DEPS * N_ADV} open exposures, summary says {s!r}")
+if s is not None and s.status == 200 and not a.small and s.json["open_exposures"] != OPEN:
+    problems.append(f"expected {OPEN} open exposures, summary says {s!r}")
 
 sizes = []
 t0 = time.monotonic()
@@ -153,7 +165,7 @@ for day in range(1, DAYS + 1):
     if r is not None and r.status == 201:
         sizes.append(len(r.json["plan"]["upgrades"]))
 print(f"{DAYS} plans in {time.monotonic() - t0:.0f}s, {min(sizes, default=0)}-{max(sizes, default=0)} upgrades each", flush=True)
-if sizes and min(sizes) != N_DEPS * 30:
+if sizes and not a.no_clean and min(sizes) != N_DEPS * 30:
     problems.append(f"every plan should carry {N_DEPS * 30} upgrades in its 30 slots; the smallest has {min(sizes)}")
 
 for _ in range(10):
