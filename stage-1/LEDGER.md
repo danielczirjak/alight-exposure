@@ -6,6 +6,7 @@ States: open, built, verified, rejected.
 WI-1 at 01d590a: verified by verifier (run.py 244/246, container_checks 10/10, §14 450/450 plans, scale --worst) and reviewer (harness stage 1 pass, run.py 164/164, two world_1 quarters audited, kill+restart). Rejected: R16 (50 exports in flight 1.83 s; one slots=1000 plan 1.07 s), R31 (stdlib HTML error pages), R32/R37/R43 (lone surrogate gives 500), R86 (no scan/change/grant records in export), R88 (10 of 11 single-field edits accepted with recomputed digest). Fixes owed by builder before WI-2.
 cffffcc (WI-2 + fixes): verifier accepts R3–R7, R32, R37, R43, R73–R77, R86–R90 (R89: loss −51.4% vs §14 over seeds 1–5 and 101–105, every seed lower); rejects R31 (HTML on other methods, long headers/URLs) and R16 (50 exports in flight up to 8.6 s). Reviewer partial recheck pending.
 Gap question 1 (auditor, on afb77f6): 20 unexercised requirements opened as R92–R111; R91 needs an attestation, not a check.
+71540d2 (71540d29dc3b…): accepted by verifier (R16 exports+writes max 0.120 s, R31 versionless lines answered, run.py 278/278, container 13/13, kill 9/9, harness pass, R117 two imports / import+reset pass) and reviewer (R16 incl. stale-fragment publications max 0.428 s, R31 40/40 raw-socket cases, R86–R88, R17 store error path, import races incl. two imports + reset, harness pass, run.py 203/203). Remaining: auditor sign-off lines R108, R111.
 e2d365e (fixes for R16, R31, R106, R112, R116): reviewer and verifier both reject R16 (25 exports + 25 writes in flight: slowest 1.55–2.63 s, export rebuilt under the lock after every write) and R31 (request line without a version: connection closed, no bytes). Verifier passes R92–R107, R109, R110, R112–R116 and the import-linearisation check; reviewer confirms R112, R89 (fresh seeds 511–514, mean 51.8), R90. R91 closed by builder attestation.
 Gap question 2 (verifier, on 6c3895f): five more opened as R112–R116. R106 failed on cffffcc (non-ASCII and newline tokens answered 200 but could not authenticate); ruled: UTF-8 header tokens must work, header-unsafe tokens on POST /tokens are 422, reset unchanged.
 Revision 2 (auditor second reading): R10, R16, R17, R18, R30, R35, R43, R44, R68, R71, R87–R90 restated, R91 added. Interpretation I2 corrected: a body-id 404 (unknown team) comes after the key step and is remembered. I7: integrity over canonical parsed JSON. A line is verified only with check evidence from V or R, never from the builder alone.
@@ -31,7 +32,7 @@ Independent checks written from the spec (V). Review of each committed revision 
 | R13 | §2 | Service listens on `$PORT`; only HTTP behaviour is used | B | verified |
 | R14 | §2 | No outbound network at run time: every dependency installed at `docker build` | B | verified |
 | R15 | §2 | First healthy response within 60 s of start, on 2 vCPU / 3 GiB | B | verified |
-| R16 | §2 | Every request answered within 1 s (10 s only for reset/import; GET /_test/export has 1 s) at the full data volume (20 teams, 300 deployments, 100 packages, 3,000 releases, 600 advisories, 30 packages/deployment, 180 days; worst case about 180,000 open exposures plus a quarter of remembered responses), with 50 in flight | B | rejected |
+| R16 | §2 | Every request answered within 1 s (10 s only for reset/import; GET /_test/export has 1 s) at the full data volume (20 teams, 300 deployments, 100 packages, 3,000 releases, 600 advisories, 30 packages/deployment, 180 days; worst case about 180,000 open exposures plus a quarter of remembered responses), with 50 in flight | B | verified |
 | R17 | §2 | State survives a restart, including a kill with no shutdown: the state change, the highest day and the remembered response commit in one durable transaction before the reply, serialised with the stale and key checks | B | verified |
 | R18 | §3 | Every state-changing request except /_test/* carries `day`, integer >= 0; otherwise 422 validation_failed | B | verified |
 | R19 | §3 | The day comes from the request, never the clock | B | verified |
@@ -46,7 +47,7 @@ Independent checks written from the spec (V). Review of each committed revision 
 | R28 | §3 | team_id, deployment_id, advisory_id match `^[A-Za-z0-9_.:-]{1,64}$` wherever given in a body; otherwise 422 | B | verified |
 | R29 | §3 | Ordering by names/ids is plain character-by-character string comparison | B | verified |
 | R30 | §4 | GET /health returns 200 with JSON body {"status":"ok"} once ready, no token needed (the harness counts a start as healthy only with that body) | B | verified |
-| R31 | §4 | Every error is `{"error":{"code","message"}}` with the status the spec gives | B | rejected |
+| R31 | §4 | Every error is `{"error":{"code","message"}}` with the status the spec gives | B | verified |
 | R32 | §4 | Malformed body, missing field, wrong type (booleans and floats are not integers), out-of-range value: 422 validation_failed | B | verified |
 | R33 | §4 | An unnamed field in the body or in any nested object: 422 | B | verified |
 | R34 | §4 | Unknown id in a path: 404 not_found | B | verified |
@@ -132,3 +133,4 @@ Independent checks written from the spec (V). Review of each committed revision 
 | R114 | §2 | Memory stays under 3 GiB with 50 exports in flight and writes between them (several live export documents) | V | verified |
 | R115 | §2 | A kill during recovery (the restart after a kill) still leaves every answered response true | V | verified |
 | R116 | §12 | Idempotency-Key length 1–200 counts characters, not bytes: 200 non-ASCII characters accepted, 201 refused | V | verified |
+| R117 | §1/§13 | Two imports, or an import and a reset, in flight at the same time: the final state is exactly one of the documents (never a mix), every answered 204 is consistent with that order, and nothing else is lost | V | verified |
