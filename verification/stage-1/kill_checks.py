@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ledger lines that need a kill: R92 (after a kill), R93, R94, R100, R105 (after a restart).
+"""Ledger lines that need a kill: R92 (after a kill), R93, R94, R100, R105 (after a restart), R115.
 
     python3 kill_checks.py ../../stage-1                 # builds the image, containers at --cpus 2 --memory 3g
     python3 kill_checks.py ../../stage-1 --local         # self-test against `python3 -m exposure` as a plain process
@@ -434,6 +434,77 @@ def _():
     eq((lib.summary()["day"], lib.all_exposures()[0]["fix_by"]), (day, day + 7), "exact values")
     eq(want(lib.plan(day, 5, key="huge"), 201).json, first, "the remembered plan")
     want(lib.release("tick", "0.0.1", day=day - 1), 409, "stale_time", "one below the restored day")
+
+
+@check("R115,R17,R84", "a second kill while the service is still recovering from the first")
+def _():
+    deps = [dep(f"d{i:03}") for i in range(300)]
+    lib.reset(fleet(deps))
+    lib.releases("libz", "1.0.0", "1.2.0", day=1)
+    for i in range(120):
+        want(lib.advisory(f"BASE-{i:03}", day=1), 201)
+    for d in deps:                                      # 36,000 open exposures: recovery has real work to do
+        want(lib.scan(d["deployment_id"], {"libz": "1.0.0"}, day=1), 200)
+    for day in range(2, 42):
+        want(lib.plan(day, 1000), 201)
+    svc.crash()
+    plain = svc.startup
+    acked, lock = {}, threading.Lock()
+
+    def writer(w, stop):
+        for i in range(4000):
+            if stop.is_set():
+                return
+            v = f"2.{w}.{i}"
+            r = lib.release("burst", v, day=41, key=f"k-{v}")
+            expect(r.status == 201, repr(r))
+            with lock:
+                acked[v] = r.json
+            time.sleep(0.01)
+
+    stop = threading.Event()
+
+    def guarded(w):
+        try:
+            writer(w, stop)
+        except (OSError, ConnectionError, lib.http.client.HTTPException):
+            pass
+
+    ts = [threading.Thread(target=guarded, args=(w,)) for w in range(8)]
+    for t in ts:
+        t.start()
+    time.sleep(1.5)
+    svc.kill()
+    stop.set()
+    for t in ts:
+        t.join(30)
+    expect(acked, "nothing was acknowledged before the first kill")
+    before_health = 0
+    for fraction in [0.15, 0.35, 0.55, 0.75, 0.9]:
+        if args.local:
+            svc._spawn()
+        else:
+            docker("start", NAME)
+        time.sleep(plain * fraction)
+        try:
+            healthy = lib.request("GET", "/health", timeout=0.2).status == 200
+        except Exception:  # noqa: BLE001
+            healthy = False
+        svc.kill()
+        before_health += not healthy
+    svc.start()
+    expect(before_health, f"every one of the second kills came after the service was healthy again (a plain restart takes {plain:.2f}s)")
+    lost = []
+    for v, response in acked.items():
+        r = lib.release("burst", v, day=41, key=f"k-{v}")
+        if (r.status, r.json) != (201, response):
+            lost.append(f"{v}: replay gave {r!r}")
+        r = lib.release("burst", v, day=41)
+        if (r.status, r.code) != (409, "already_released"):
+            lost.append(f"{v}: acknowledged before the kills, now {r!r}")
+    expect(not lost, f"{len(lost)} problems over {len(acked)} acknowledged writes:\n      " + "\n      ".join(lost[:6]))
+    eq(lib.summary()["open_exposures"], 36000, "exposures after the kills")
+    return f"{len(acked)} acknowledged writes intact; {before_health} of 5 further kills landed before the first healthy response (plain restart {plain:.2f}s)"
 
 
 if not args.skip_scale:
