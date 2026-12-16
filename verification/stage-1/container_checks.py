@@ -341,6 +341,67 @@ def _():
     return f"{seen['old']} times old, {seen['new']} times new"
 
 
+@check("R87,R17", "SIGKILL during an in-flight reset leaves the old state or the new one, never a mix")
+def _():
+    import json as js
+    teams = [{"team_id": "t1", "token": "tok-t1"}] + [{"team_id": f"big{i:02}", "token": f"big{i:02}-" + "x" * 500_000} for i in range(19)]
+    big = js.dumps({"teams": teams, "deployments": [lib.dep(f"d{i:03}", "t1", 1) for i in range(300)],
+                    "feed_token": FEED, "scanner_token": SCAN, "ops_token": OPS}).encode()
+    head = (f"POST /_test/reset HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {len(big)}\r\n"
+            "Connection: close\r\n\r\n").encode()
+
+    def state():
+        s = lib.summary()
+        return (s["day"], s["open_exposures"], [lib.get(f"/deployments/{d}").status for d in ["d1", "d3", "d000", "d150", "d299"]])
+
+    def old_world():
+        lib.reset()
+        lib.releases("libz", "1.0.0", day=3)
+        want(lib.advisory("A1", day=3), 201)
+        want(lib.scan("d1", {"libz": "1.0.0"}, day=3), 200)
+
+    old_state = (3, 1, [200, 200, 404, 404, 404])
+    new_state = (0, 0, [404, 404, 200, 200, 200])
+    seen = {"unanswered, old": 0, "unanswered, new": 0, "answered, new": 0}
+    # The whole body but its last byte is delivered first. `docker kill` is then launched, and the last
+    # byte follows after `offset`, so the sweep puts the kill before, inside and after the reset's work.
+    for offset in [None, 0.0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10, 0.13, 0.17, 0.25, 0.60]:
+        old_world()
+        eq(state(), old_state, "setup")
+        s = socket.create_connection(("127.0.0.1", svc.host_port), timeout=20)
+        s.sendall(head + big[:-1])
+        time.sleep(0.6)
+        answer = b""
+        killer = subprocess.Popen(["docker", "kill", "-s", "KILL", svc.name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if offset is None:
+            killer.wait(30)           # killed with the last byte never sent
+        else:
+            time.sleep(offset)
+            try:
+                s.sendall(big[-1:])
+                while chunk := s.recv(4096):
+                    answer += chunk
+            except OSError:
+                pass
+            killer.wait(30)
+        s.close()
+        acked = answer.startswith(b"HTTP/1.1 204") or answer.startswith(b"HTTP/1.0 204")
+        expect(acked or not answer.startswith(b"HTTP/"), f"unexpected answer to the reset: {answer[:300]!r}")
+        svc.start()
+        got = state()
+        label = "answered" if acked else "unanswered"
+        if got == new_state:
+            expect(offset is not None, "the reset took effect although its body never fully arrived")
+            seen[f"{label}, new"] += 1
+        elif got == old_state:
+            expect(not acked, f"kill at +{offset}s: the reset had answered 204 but the old state is back")
+            seen["unanswered, old"] += 1
+        else:
+            raise lib.Failure(f"kill at +{offset}s ({label}): neither state. old {old_state}, new {new_state}, got {got}")
+    expect(seen["unanswered, old"] and seen["answered, new"] + seen["unanswered, new"], f"the sweep never produced both outcomes: {seen}")
+    return ", ".join(f"{v} x {k}" for k, v in seen.items())
+
+
 if not args.skip_offline:
     @check("R14", "the whole black-box suite on an --internal network (no outbound access)")
     def _():

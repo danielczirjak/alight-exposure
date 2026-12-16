@@ -8,7 +8,11 @@ Python 3, standard library only (`measure.py` also needs the shared harness venv
 | Behaviour, refusals, retries, concurrency, export/import, differential runs against `model.py` | `BASE_URL=http://127.0.0.1:8080 python3 run.py` (`-t R35` for one ledger line, `-k name` for one check) | R1-R11, R16, R18-R88 |
 | Image: build, `$PORT`, startup, SIGKILL + restart, import into a second container, no outbound network | `python3 container_checks.py ../../stage-1` | R12-R15, R17, R84, R87 |
 | Full data volume, 50 in flight, 1 s / 10 s limits (run alone on the machine) | `BASE_URL=... python3 scale.py` and `BASE_URL=... python3 scale.py --worst` | R16 |
+| Several `slots` 1000 plans in flight at once at the worst shape (run alone) | `BASE_URL=... python3 plans_in_flight.py` | R16 |
 | Planner against the §14 baseline on `world_1.make_quarter` quarters | `../../../../starfield-buildathon-2026/.venv/bin/python -B measure.py --candidate URL --baseline URL --seeds 1,2,3,4,5` | R89, R90 |
 
 Every check resets the service it talks to. `selftest/stub.py` is a throwaway HTTP front for `model.py`, used
 only to show that the checks pass against something that follows the spec; it is not part of the product.
+
+`test_14_forged.py` edits a real export and recomputes its digest, so it needs the product's export format and does
+not pass against the stub.
