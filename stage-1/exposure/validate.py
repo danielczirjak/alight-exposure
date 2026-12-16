@@ -33,8 +33,11 @@ def parse_json(raw: bytes):
     """Parse a request body. NaN/Infinity and duplicate keys are malformed."""
     try:
         text = raw.decode("utf-8")
-        return json.loads(text, parse_constant=_reject_constant, object_pairs_hook=_unique_pairs)
-    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        value = json.loads(text, parse_constant=_reject_constant, object_pairs_hook=_unique_pairs)
+        if b"\\u" in raw:
+            canonical(value).encode("utf-8")   # a \u escape may hold a lone surrogate
+        return value
+    except (UnicodeError, ValueError, RecursionError) as exc:
         raise invalid(f"malformed JSON body: {exc}") from None
 
 
