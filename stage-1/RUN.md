@@ -74,7 +74,12 @@ All candidate groups that some upgrade would close are ranked, so a plan only us
 
 Both planners read a per-(deployment, package) cache that is rebuilt only when a scan, release,
 advisory or exploit flag touches it, so a plan costs one lookup per group (about 5 ms at
-180,000 open exposures). `starting_reference` and `risk_reference` compute the same plans
+180,000 open exposures). Underneath, each package keeps an index (`PackageIndex` in
+`model.py`): the releases outside each advisory, the advisories holding each release and the
+releases outside all of them, so closing versions and targets are bisects. When no release is
+outside every advisory, the target is the version, among each open advisory's closing version
+and the newest release, that leaves the least weight (newest on a tie). Import checks rule 4 of
+recorded plans through the same cache. `starting_reference` and `risk_reference` compute the same plans
 directly; `tools/plan_equivalence.py` checks that the two agree on every day of sample quarters.
 
 Measure it against §14 on sample quarters, in-process, with the harness venv:

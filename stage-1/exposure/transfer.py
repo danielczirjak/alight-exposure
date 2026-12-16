@@ -22,7 +22,7 @@ what the other holds, so editing any one field breaks one of these checks. Any d
 import hashlib
 import json
 
-from . import ops, validate as v
+from . import ops, planner, validate as v
 from .errors import ApiError, invalid
 from .model import State, team_caller
 
@@ -185,12 +185,14 @@ def check_plan(state: State, day: int, slots: int, upgrades) -> None:
             _fail("a plan upgrades one deployment and package twice")
         groups.add(group)
     if len(upgrades) < slots:
+        # Rule 4, from the planner's per-group cache: one lookup per (deployment, package)
+        # instead of one per open exposure, so short plans stay cheap to check on import.
         for dep_id, exposures in state.exposures.items():
             dep = state.deployments[dep_id]
             if not exposures or not dep.in_window(day):
                 continue
-            for adv_id in exposures:
-                adv = state.advisories[adv_id]
-                if (dep_id, adv.package) not in groups and \
-                        state.closing_version(adv, dep.parsed[adv.package]) is not None:
+            _version, members, entries = planner.cached_groups(state, dep_id)
+            for package, ids in members.items():
+                if (dep_id, package) not in groups and \
+                        planner.cached_group(state, dep, package, ids, entries).closable_fix_bys:
                     _fail("a plan leaves a slot empty while an upgrade would close an exposure")

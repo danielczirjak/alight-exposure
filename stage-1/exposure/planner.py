@@ -14,6 +14,7 @@ with 1,000 slots, 180,000 open exposures and 50 requests in flight).
 `tools/plan_equivalence.py` checks cached against reference plans on sample quarters.
 """
 import bisect
+from itertools import accumulate
 
 from .model import State, fix_by_delta, version_text
 
@@ -112,33 +113,68 @@ def risk_reference(state: State, day: int, slots: int) -> list:
             for key, target in ranked[:slots]]
 
 
-def best_target(state: State, dep, package: str, items: list, day: int, horizon: int):
-    """(version, weight it leaves) for the best upgrade of `package` on `dep`, or None when
-    no released newer version closes any of `items` (advisory id, value)."""
-    running = dep.parsed[package]
-    versions = state.release_versions.get(package, ())
-    newer = versions[bisect.bisect_right(versions, running):]
-    if not newer:
+def static_weight(adv) -> int:
+    """An advisory's weight per unit of criticality, ignoring overdue (for choosing targets)."""
+    return adv.severity * (10 if adv.exploited_day is not None else 1)
+
+
+def slow_target(state: State, package: str, running, open_ids):
+    """The target when no released newer version is outside every advisory: among the versions
+    that close some open advisory (each one's closing version, and the newest release), the one
+    leaving the least static weight (advisories holding it, open or newly opened), newest on a
+    tie. None when nothing newer closes any of `open_ids`."""
+    index = state.package_index(package)
+    advisories = state.advisories
+    candidates = set()
+    for adv_id in open_ids:
+        closing = state.closing_version(advisories[adv_id], running)
+        if closing is not None:
+            candidates.add(closing)
+    if not candidates:
         return None
-    open_value = dict(items)
+    versions = state.release_versions[package]
+    newest = versions[-1]
+    if newest > running and any(a not in index.inside[newest] for a in open_ids):
+        candidates.add(newest)
     best = None
-    for candidate in reversed(newer):            # newest first: ties keep the newest
-        inside = state.containing(package, candidate)
-        if not inside:
-            return candidate, 0                  # outside every advisory: nothing can beat it
-        if all(adv_id in inside for adv_id in open_value):
-            continue                             # closes nothing
-        left = 0
-        for adv_id in inside:
-            if adv_id in open_value:
-                left += open_value[adv_id]
-            else:                                # would open a new exposure today
-                adv = state.advisories[adv_id]
-                left += held_value(dep.criticality, adv, day + fix_by_delta(adv.severity),
-                                   day, horizon)
-        if best is None or left < best[1]:
-            best = (candidate, left)
-    return best
+    for candidate in candidates:
+        left = sum(static_weight(advisories[a]) for a in index.inside[candidate])
+        if best is None or (left, _desc(candidate)) < (best[0], _desc(best[1])):
+            best = (left, candidate)
+    return best[1]
+
+
+def _desc(version):
+    return tuple(-part for part in version)
+
+
+def best_target(state: State, dep, package: str, items: list, day: int, horizon: int):
+    """(version, value it leaves) for the upgrade of `package` on `dep`, or None when no
+    released newer version closes any of `items` (advisory id, value)."""
+    running = dep.parsed[package]
+    index = state.package_index(package)
+    if index.clean and index.clean[-1] > running:
+        return index.clean[-1], 0                # outside every advisory: closes them all
+    open_value = dict(items)
+    target = slow_target(state, package, running, open_value)
+    if target is None:
+        return None
+    return target, left_value(state, dep, package, target, open_value, day, horizon)
+
+
+def left_value(state: State, dep, package: str, target, open_value: dict, day: int,
+               horizon: int) -> int:
+    """Value of the advisories that still hold `target`: open ones keep theirs, the others
+    would open today."""
+    left = 0
+    for adv_id in state.package_index(package).inside[target]:
+        if adv_id in open_value:
+            left += open_value[adv_id]
+        else:
+            adv = state.advisories[adv_id]
+            left += held_value(dep.criticality, adv, day + fix_by_delta(adv.severity),
+                               day, horizon)
+    return left
 
 
 # ---------- the per-group cache ----------
@@ -153,7 +189,7 @@ class _Group:
     sorted by fix-by day, with the best (-w, advisory id, closing version) before and from
     each position (§14).
     """
-    __slots__ = ("pkg_version", "members", "fix_bys", "w_sum", "wf_sum", "target",
+    __slots__ = ("pkg_version", "members", "fix_bys", "w_sum", "wf_sum", "target", "clean",
                  "closable_fix_bys", "low_best", "high_best")
 
 
@@ -182,29 +218,30 @@ def _group(state: State, dep, package: str, members: list, entries: dict) -> _Gr
     exposures = state.exposures[dep.deployment_id]
     advisories = state.advisories
     running = dep.parsed[package]
-    rows = []
-    for adv_id in members:
-        adv = advisories[adv_id]
-        w = adv.severity * (10 if adv.exploited_day is not None else 1)
-        rows.append((exposures[adv_id].fix_by, adv_id, w, adv))
-    rows.sort(key=lambda r: r[0])
+    index = state.package_index(package)
+    # Target and closing versions depend only on what runs and which advisories are open,
+    # which many deployments share: computed once per (running version, open set).
+    shared_key = (running, frozenset(members))
+    shared = index.planning.get(shared_key)
+    if shared is None:
+        clean = bool(index.clean) and index.clean[-1] > running
+        target = index.clean[-1] if clean else slow_target(state, package, running, members)
+        closing = {adv_id: state.closing_version(advisories[adv_id], running)
+                   for adv_id in members}
+        shared = (clean, target, closing)
+        index.planning[shared_key] = shared
+    group.clean, group.target, closing_of = shared
+    weight_of = index.planning.get("weights")
+    if weight_of is None:
+        weight_of = {a: static_weight(advisories[a]) for a in state.advs_by_package[package]}
+        index.planning["weights"] = weight_of
+    rows = sorted([(exposures[a].fix_by, a, weight_of[a]) for a in members],
+                  key=lambda r: r[0])
     group.fix_bys = [r[0] for r in rows]
-    w_sum, wf_sum = [0], [0]
-    for fix_by, _adv_id, w, _adv in rows:
-        w_sum.append(w_sum[-1] + w)
-        wf_sum.append(wf_sum[-1] + w * fix_by)
-    group.w_sum, group.wf_sum = w_sum, wf_sum
-    versions = state.release_versions.get(package, ())
-    group.target = None
-    for candidate in reversed(versions[bisect.bisect_right(versions, running):]):
-        if not state.containing(package, candidate):
-            group.target = candidate
-            break
-    closable = []
-    for fix_by, adv_id, w, adv in rows:
-        closing = state.closing_version(adv, running)
-        if closing is not None:
-            closable.append((fix_by, (-w, adv_id, closing)))
+    group.w_sum = list(accumulate((r[2] for r in rows), initial=0))
+    group.wf_sum = list(accumulate((r[2] * r[0] for r in rows), initial=0))
+    closable = [(fix_by, (-w, a, closing_of[a])) for fix_by, a, w in rows
+                if closing_of[a] is not None]
     group.closable_fix_bys = [c[0] for c in closable]
     low = [None]
     for _fix_by, best in closable:
@@ -267,18 +304,17 @@ def risk_policy(state: State, day: int, slots: int) -> list:
         _version, members, entries = _groups(state, dep_id)
         for package, ids in members.items():
             group = _group(state, dep, package, ids, entries)
-            if group.target is None:
-                # No version outside every advisory: weigh what each candidate leaves.
-                items = [(adv_id, held_value(crit, state.advisories[adv_id],
-                                             exposures[adv_id].fix_by, day, horizon))
-                         for adv_id in ids]
-                choice = best_target(state, dep, package, items, day, horizon)
-                if choice is None:
-                    continue
-                target, left = choice
-                gain = sum(value for _, value in items) - left
+            target = group.target
+            if target is None:
+                continue                  # no released newer version closes any of them
+            if not group.clean:
+                # Some advisories stay or open: weigh what the cached target leaves.
+                values = {adv_id: held_value(crit, state.advisories[adv_id],
+                                             exposures[adv_id].fix_by, day, horizon)
+                          for adv_id in ids}
+                gain = sum(values.values()) - \
+                    left_value(state, dep, package, target, values, day, horizon)
             else:
-                target = group.target
                 fix_bys, w_sum, wf_sum = group.fix_bys, group.w_sum, group.wf_sum
                 low = bisect.bisect_left(fix_bys, day)
                 high = bisect.bisect_left(fix_bys, edge)
@@ -290,6 +326,9 @@ def risk_policy(state: State, day: int, slots: int) -> list:
     return [{"deployment_id": dep_id, "package": package, "version": version_text(target)}
             for _gain, dep_id, package, target in ranked[:slots]]
 
+
+cached_groups = _groups      # for the import's rule-4 check of recorded plans
+cached_group = _group
 
 POLICIES = {"starting": starting_policy, "risk": risk_policy}
 REFERENCES = {"starting": starting_reference, "risk": risk_reference}

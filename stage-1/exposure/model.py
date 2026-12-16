@@ -129,8 +129,7 @@ class State:
         self.plans = {}             # day -> plan json
         self.changes = []           # [deployment id, day, criticality or None, windows or None]
         self.remembered = {}        # (caller, key) -> (path, body digest, status, body bytes)
-        self._closing = {}          # (advisory id, version tuple) -> version tuple or None
-        self._containing = {}       # (package, version tuple) -> advisory ids whose ranges hold it
+        self._packages = {}         # package -> PackageIndex
         # Change counters for the planner's caches: a deployment's counter moves when what it
         # runs or its open exposures change, a package's when its releases, advisories or
         # exploit flags do.
@@ -175,13 +174,11 @@ class State:
     def add_release(self, package: str, version: str, day: int):
         bisect.insort(self.release_versions.setdefault(package, []), parse_version(version))
         self.release_day[(package, version)] = day
-        self._closing = {}
         self._bump_package(package)
 
     def add_advisory_record(self, adv: Advisory):
         self.advisories[adv.advisory_id] = adv
         self.advs_by_package.setdefault(adv.package, []).append(adv.advisory_id)
-        self._containing = {}
         self._bump_package(adv.package)
 
     def _bump_package(self, package: str):
@@ -249,29 +246,24 @@ class State:
             value *= 5
         return value
 
+    def package_index(self, package: str) -> "PackageIndex":
+        """Release/advisory index of a package, rebuilt when the package changes."""
+        version = self.pkg_version.get(package, 0)
+        index = self._packages.get(package)
+        if index is None or index.version != version:
+            index = PackageIndex(self, package, version)
+            self._packages[package] = index
+        return index
+
     def closing_version(self, adv: Advisory, running):
         """The oldest released version newer than `running` outside every range of `adv`."""
-        key = (adv.advisory_id, running)
-        if key in self._closing:
-            return self._closing[key]
-        found = None
-        versions = self.release_versions.get(adv.package, ())
-        for candidate in versions[bisect.bisect_right(versions, running):]:
-            if not adv.contains(candidate):
-                found = candidate
-                break
-        self._closing[key] = found
-        return found
+        closers = self.package_index(adv.package).closers[adv.advisory_id]
+        at = bisect.bisect_right(closers, running)
+        return closers[at] if at < len(closers) else None
 
     def containing(self, package: str, parsed_version) -> frozenset:
-        """The advisories of `package` whose ranges hold `parsed_version`."""
-        key = (package, parsed_version)
-        found = self._containing.get(key)
-        if found is None:
-            found = frozenset(a for a in self.advs_by_package.get(package, ())
-                              if self.advisories[a].contains(parsed_version))
-            self._containing[key] = found
-        return found
+        """The advisories of `package` whose ranges hold the released `parsed_version`."""
+        return self.package_index(package).inside[parsed_version]
 
     def summary(self) -> dict:
         day = self.highest_day
@@ -347,3 +339,29 @@ class State:
 
     def add_plan(self, plan: dict):
         self.plans[plan["day"]] = plan
+
+
+class PackageIndex:
+    """For one package, from its releases and advisories (ranges never change, so only a new
+    release or advisory rebuilds it): the releases outside each advisory (`closers`, sorted),
+    the advisories holding each release (`inside`) and the releases outside every advisory
+    (`clean`, sorted)."""
+    __slots__ = ("version", "closers", "inside", "clean", "planning")
+
+    def __init__(self, state: "State", package: str, version: int):
+        self.version = version
+        releases = state.release_versions.get(package, [])
+        advisories = [state.advisories[a] for a in state.advs_by_package.get(package, ())]
+        self.inside = {release: set() for release in releases}
+        self.closers = {}
+        for adv in advisories:
+            outside = []
+            for release in releases:
+                if adv.contains(release):
+                    self.inside[release].add(adv.advisory_id)
+                else:
+                    outside.append(release)
+            self.closers[adv.advisory_id] = outside
+        self.inside = {release: frozenset(ids) for release, ids in self.inside.items()}
+        self.clean = [release for release in releases if not self.inside[release]]
+        self.planning = {}      # the planner's per-(running version, open advisories) results
