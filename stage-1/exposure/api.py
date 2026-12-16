@@ -138,7 +138,9 @@ class Service:
         body = v.parse_json(req.body)
         ops.validate_reset(body)
         state = State.from_reset(body)
-        self.store.replace(v.canonical(body), [])
+        # The validated text parses back to the same body; storing it as received keeps a
+        # large reset quick (export re-canonicalises it).
+        self.store.replace(req.body.decode("utf-8"), [])
         self.state = state
         return 204, None
 
