@@ -14,6 +14,15 @@ BASE_URL = os.environ.get("BASE_URL", "http://127.0.0.1:8080")
 CHECKS = []          # (name, ledger tags, function)
 
 
+PRODUCT_ONLY = set()
+
+
+def product_only(fn):
+    """Marks a check that needs the product's own export format or import rules; skipped when SELFTEST is set."""
+    PRODUCT_ONLY.add(f"{fn.__module__}.{fn.__name__}")
+    return fn
+
+
 def check(*tags):
     def deco(fn):
         CHECKS.append((f"{fn.__module__}.{fn.__name__}", tags, fn))

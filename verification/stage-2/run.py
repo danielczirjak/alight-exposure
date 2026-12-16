@@ -25,7 +25,9 @@ ap.add_argument("-t", default="", help="only checks tagged with this ledger line
 ap.add_argument("--list", action="store_true")
 a = ap.parse_args()
 
-chosen = [c for c in lib.CHECKS if a.k in c[0] and (not a.t or a.t in c[1])]
+import os  # noqa: E402
+
+chosen = [c for c in lib.CHECKS if a.k in c[0] and (not a.t or a.t in c[1]) and not (os.environ.get("SELFTEST") and c[0] in lib.PRODUCT_ONLY)]
 if a.list:
     for name, tags, _ in chosen:
         print(",".join(tags), name)

@@ -33,7 +33,24 @@ def encode():
     return {"state": s, "digest": hashlib.sha256(text.encode()).hexdigest()}
 
 
+def decode_stage1(doc):
+    s = doc["state"]
+    if hashlib.sha256(json.dumps(s, sort_keys=True, separators=(",", ":")).encode()).hexdigest() != doc["digest"]:
+        raise ValueError
+    model.load_reset(s["_reset"])
+    for caller, k, path, body, status, text in s["_log"]:
+        if status in (200, 201):
+            parts = path.strip("/").split("/")
+            name = parts[0] if len(parts) == 1 else parts[2]
+            ups = [{"ecosystem": "plain", **u} for u in json.loads(text).get("plan", {}).get("upgrades", [])]
+            model.apply(name, parts, body, None, lambda d, n, u=ups: u)
+            model.day = max(model.day, body["day"])
+        model.memory[caller, k] = (path, body, status, text)
+
+
 def decode(doc):
+    if isinstance(doc, dict) and doc.get("format") == "exposure-state":
+        return decode_stage1(doc)
     if not isinstance(doc, dict) or set(doc) != {"state", "digest"}:
         raise ValueError
     if hashlib.sha256(json.dumps(doc["state"], sort_keys=True).encode()).hexdigest() != doc["digest"]:
@@ -109,7 +126,7 @@ class H(BaseHTTPRequestHandler):
                 try:
                     decode(json.loads(raw))
                     out = 204, None
-                except (ValueError, KeyError, TypeError):
+                except (ValueError, KeyError, TypeError, AssertionError):
                     out = 422, {"error": {"code": "validation_failed", "message": "bad document"}}
             else:
                 out = model.handle(method, self.path, token, self.headers.get("Idempotency-Key"), raw)
