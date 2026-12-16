@@ -157,10 +157,10 @@ class State:
         self.advs_by_package = {}   # package -> list of advisory ids
         self.exposures = {}         # deployment id -> {advisory id -> Exposure}
         self.freezes = {}           # deployment id -> Freezes
-        self.plans = {}             # day -> plan json
+        self.plans = {}             # day -> (caller, key) of the request that made the plan
         # Canonical JSON texts kept as they are made, for the export (append-only, in order):
         self.change_texts = []      # [deployment id, day, criticality or None, windows or None]
-        self.plan_texts = []        # [day, sha256 of the plan's canonical JSON], in day order
+        self.plan_texts = []        # [day, sha256 of the plan's answer], in day order
         self.yank_texts = []        # [ecosystem, package, version as released, day]
         self.freeze_texts = []      # [deployment id, from, until, day]
         self.remembered_texts = []  # [caller, key, path, body digest, status], in log order
@@ -224,6 +224,9 @@ class State:
                text=None):
         """Remember a response for (caller, key) and append the request to the log."""
         self.remembered[(caller, key)] = (path, digest, status, data)
+        if path == "/plans" and status == 201:
+            self.plans[body["day"]] = (caller, key)
+            self.plan_texts.append(canonical([body["day"], hashlib.sha256(data).hexdigest()]))
         if text is None:
             text = canonical([caller, key, path, body, status, era, payload])
         self.log.append(text)
@@ -369,9 +372,8 @@ class State:
             dep.windows = list(windows)
         self._bump_deployment(dep.deployment_id)
 
-    def add_plan(self, plan: dict):
-        self.plans[plan["day"]] = plan
-        self.plan_texts.append(canonical([plan["day"], text_digest(canonical(plan))]))
+    def add_plan(self, day: int):
+        self.plans[day] = None     # the request is filled in when its answer is recorded
 
 
 class PackageIndex:

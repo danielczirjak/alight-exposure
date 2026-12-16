@@ -227,12 +227,13 @@ def _best_outside(state, dep, group, excluded, day):
 # ---------- compact form of a plan's upgrades ----------
 
 def compact(upgrades: list) -> list:
-    """[[ecosystem, package, version, [deployment ids]], ...] for upgrades in the fixed order."""
+    """[[ecosystem, package, version, [deployment ids]], ...], sorted, whatever the upgrades'
+    order (a stage-1 plan lists them by gain)."""
     groups = {}
     for up in upgrades:
         groups.setdefault((up["ecosystem"], up["package"], up["version"]), []).append(
             up["deployment_id"])
-    return [[eco, name, text, deps] for (eco, name, text), deps in sorted(groups.items())]
+    return [[eco, name, text, sorted(deps)] for (eco, name, text), deps in sorted(groups.items())]
 
 
 def expand(rows: list) -> list:

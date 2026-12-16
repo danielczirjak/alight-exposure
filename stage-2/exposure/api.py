@@ -4,6 +4,7 @@ token -> permission -> path ids -> body (incl. Idempotency-Key) -> repeated key 
 -> state. A response from the repeated-key step on is remembered for the caller's key and its
 log row is committed before the reply. One lock serialises every request.
 """
+import gc
 import json
 import os
 import threading
@@ -49,6 +50,7 @@ class Service:
     def __init__(self, data_path: str):
         self.store = Store(data_path)
         self.state = self._load()
+        gc.freeze()     # the loaded state lives long: keep it out of the collector's scans
         self.lock = threading.Lock()
         self.export_lock = threading.Lock()   # one export build at a time, outside self.lock
         # Only the environment selects the spec's §14 policy (for measurement); the default
@@ -103,6 +105,7 @@ class Service:
                 self.state = self._load()
                 raise
             self.state = state
+        gc.freeze()     # the new state lives long; the old one is freed by reference counts
 
     def _route(self, method, seg):
         if method == "POST":

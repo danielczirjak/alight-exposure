@@ -210,9 +210,9 @@ def post_plan(state, caller, segs, read_body, plan_source):
     def decide(day):
         if day in state.plans:
             raise ApiError(409, "already_planned", f"day {day} already has a plan")
-        plan = {"day": day, "slots": slots, "upgrades": plan_source(state, day, slots)}
-        state.add_plan(plan)
-        return CREATED, {"plan": plan}
+        upgrades = plan_source(state, day, slots)
+        state.add_plan(day)
+        return CREATED, {"plan": {"day": day, "slots": slots, "upgrades": upgrades}}
     return body, decide
 
 
@@ -284,8 +284,19 @@ def find(segs):
 
 # ---------- the steps after the body ----------
 
+def plan_answer(answer) -> bytes:
+    """A plan's answer, as encode() would write it, formatted directly: every field of an
+    upgrade is an id, a package name, an ecosystem or a version, all ASCII needing no escape,
+    and a plan can carry thousands of upgrades."""
+    plan = answer["plan"]
+    rows = ",".join('{"deployment_id":"%s","ecosystem":"%s","package":"%s","version":"%s"}'
+                    % (u["deployment_id"], u["ecosystem"], u["package"], u["version"])
+                    for u in plan["upgrades"])
+    return ('{"plan":{"day":%d,"slots":%d,"upgrades":[%s]}}'
+            % (plan["day"], plan["slots"], rows)).encode("ascii")
+
 def execute(state: State, caller: str, key: str, path: str, body: dict, decide, encode,  # pylint: disable=too-many-arguments
-            era=2, kept=None, text=None):
+            era=2, kept=None, text=None, compacted=None):
     """Repeated key, stale_time, then `decide`. Returns (status, answer bytes, recorded). A
     response from this step on is remembered and appended to the log. For an era-1 row
     (replayed from a stage-1 export) `kept` is stage 1's answer: it is what is remembered and
@@ -305,7 +316,8 @@ def execute(state: State, caller: str, key: str, path: str, body: dict, decide, 
         state.highest_day = max(state.highest_day, day)
     except ApiError as err:          # refusals decide before they change anything
         status, answer = err.status, err.body()
-    data = encode(answer)
+    plan_made = path == "/plans" and status == CREATED
+    data = plan_answer(answer) if plan_made and era == 2 else encode(answer)
     if era == 1:
         state.record(caller, key, path, body, digest, status, kept, 1, kept.decode("utf-8"),
                      text)
@@ -313,8 +325,9 @@ def execute(state: State, caller: str, key: str, path: str, body: dict, decide, 
         # An era-2 row keeps the SHA-256 of its answer (replay must give the same answer), and
         # a plan's upgrades, which replay cannot recompute.
         payload = [hashlib.sha256(data).hexdigest()]
-        if path == "/plans" and status == CREATED:
-            payload.append(planner.compact(answer["plan"]["upgrades"]))
+        if plan_made:
+            payload.append(compacted if compacted is not None
+                           else planner.compact(answer["plan"]["upgrades"]))
         state.record(caller, key, path, body, digest, status, data, 2, payload, text)
     return status, data, True
 

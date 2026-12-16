@@ -78,8 +78,10 @@ def capture(state: State) -> tuple:
              [[key[0], key[1], dep.packages[key]] for key in sorted(dep.packages)],
              dep.last_scan_day])))
         held = state.exposures.get(dep_id, {})
+        # Ids are ASCII without anything to escape and days are integers, so each row is
+        # formatted directly (it equals canonical([...]); 180,000 rows at full volume).
         text = _fragment(state, "exp", dep_id, version, lambda: ",".join(
-            canonical([dep_id, adv_id, held[adv_id].opened_day, held[adv_id].fix_by])
+            '["%s","%s",%d,%d]' % (dep_id, adv_id, held[adv_id].opened_day, held[adv_id].fix_by)
             for adv_id in sorted(held)))
         if text:
             exposures.append(text)
@@ -202,7 +204,8 @@ def stage1_sections(state: State) -> dict:
         "exposures": [[dep_id, adv_id, e.opened_day, e.fix_by]
                       for dep_id in state.deployment_order
                       for adv_id, e in sorted(state.exposures.get(dep_id, {}).items())],
-        "plans": [without_ecosystem(state.plans[d]) for d in sorted(state.plans)],
+        "plans": [json.loads(state.remembered[state.plans[d]][3])["plan"]
+                  for d in sorted(state.plans)],
         "remembered": [json.loads(text) for text in state.remembered_texts],
     }
 
@@ -255,21 +258,22 @@ def _replay_one(state: State, entry, text, verify: bool):
             upgrades = [{"deployment_id": u["deployment_id"], "ecosystem": "plain",
                          "package": u["package"], "version": u["version"]}
                         for u in json.loads(payload)["plan"]["upgrades"]]
-        else:
-            if not isinstance(payload, list) or len(payload) != 2 or \
-                    not isinstance(payload[1], list):
-                _fail("a plan row keeps its upgrades")
-            upgrades = planner.expand(payload[1])
-            if verify and planner.compact(upgrades) != payload[1]:
-                _fail("a plan's upgrades are not in this service's form")
+            if verify:
+                check_plan(plan_state, day, slots, planner.compact(upgrades))
+            return upgrades
+        if not isinstance(payload, list) or len(payload) != 2 or \
+                not isinstance(payload[1], list):
+            _fail("a plan row keeps its upgrades")
         if verify:
-            check_plan(plan_state, day, slots, upgrades)
-        return upgrades
+            check_plan(plan_state, day, slots, payload[1])
+        return planner.expand(payload[1])
 
     body, decide = operation(state, caller, segs, lambda: entry[3], recorded_plan)
     kept = payload.encode("utf-8") if era == 1 else None
+    compacted = payload[1] if era == 2 and isinstance(payload, list) and len(payload) == 2 \
+        else None
     got_status, data, recorded = ops.execute(state, caller, key, path, body, decide, encode,
-                                             era, kept, text)
+                                             era, kept, text, compacted)
     if not verify:
         return
     if not recorded or got_status != status:
@@ -284,36 +288,47 @@ def _replay_one(state: State, entry, text, verify: bool):
         _fail(f"{path} with key {key!r} does not give its recorded answer")
 
 
-def check_plan(state: State, day: int, slots: int, upgrades) -> None:
-    """Rules 3 and 4 (stage-2 "Plans") for a recorded plan, in the state of its day."""
-    if not isinstance(upgrades, list):
+def check_plan(state: State, day: int, slots: int, rows) -> None:
+    """Rules 3 and 4 (stage-2 "Plans") for a recorded plan in compact form, in the state of
+    its day. The rows must be this service's own form (sorted, no repeats), each release is
+    checked once and each deployment's windows and freezes once."""
+    if not isinstance(rows, list):
         _fail("a plan's upgrades are not a list")
-    groups, shared, used = set(), set(), 0
-    for up in upgrades:
-        v.obj(up, ("deployment_id", "ecosystem", "package", "version"), where="upgrade")
-        ecosystem = up["ecosystem"]
-        if ecosystem not in ECOSYSTEMS:
-            _fail("a plan upgrade names an unknown ecosystem")
-        package = (ecosystem, up["package"])
-        dep = state.deployments.get(up["deployment_id"])
-        if dep is None or not dep.in_window(day) or state.is_frozen(dep.deployment_id, day):
-            _fail("a plan upgrades a deployment outside its windows or frozen")
-        running = dep.parsed.get(package)
-        target = order_key(ecosystem, up["version"])
-        if running is None or target is None or not running < target \
-                or state.release_text.get((package, target)) != up["version"] \
+    groups, used, previous = set(), 0, None
+    eligible = {}
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 4 or not isinstance(row[3], list) \
+                or not row[3]:
+            _fail("a plan row is not [ecosystem, package, version, [deployment ids]]")
+        ecosystem, name, text, deps = row
+        if previous is not None and not previous < (ecosystem, name, text):
+            _fail("a plan's rows are not in order")
+        previous = (ecosystem, name, text)
+        if ecosystem not in ECOSYSTEMS or not isinstance(name, str):
+            _fail("a plan upgrade names an unknown package")
+        package = (ecosystem, name)
+        target = order_key(ecosystem, text)
+        if target is None or state.release_text.get((package, target)) != text \
                 or (package, target) in state.yanked:
-            _fail("a plan upgrade is not to a released, not yanked, newer version of a "
-                  "running package, named as released")
-        group = (dep.deployment_id, package)
-        if group in groups:
-            _fail("a plan upgrades one deployment and package twice")
-        groups.add(group)
-        if ecosystem == "plain":
-            used += 1
-        elif (package, target) not in shared:
-            shared.add((package, target))
-            used += 1
+            _fail("a plan upgrade is not to a released, not yanked version, named as released")
+        if deps != sorted(set(deps)):
+            _fail("a plan row's deployments are not in order")
+        for dep_id in deps:
+            ok = eligible.get(dep_id)
+            if ok is None:
+                dep = state.deployments.get(dep_id) if isinstance(dep_id, str) else None
+                ok = dep is not None and dep.in_window(day) and not state.is_frozen(dep_id, day)
+                eligible[dep_id] = ok
+            if not ok:
+                _fail("a plan upgrades a deployment outside its windows or frozen")
+            running = state.deployments[dep_id].parsed.get(package)
+            if running is None or not running < target:
+                _fail("a plan upgrade is not to a newer version of a running package")
+            group = (dep_id, package)
+            if group in groups:
+                _fail("a plan upgrades one deployment and package twice")
+            groups.add(group)
+        used += len(deps) if ecosystem == "plain" else 1
     if used > slots:
         _fail("a plan's upgrades take more than its slots")
     if used < slots:
