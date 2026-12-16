@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""T38: the stated time and memory limits at full volume, with stage-2 shapes. Run it alone on the machine.
+
+    python3 -B scale.py ../../stage-2                       # container at --cpus 2 --memory 3g
+    python3 -B scale.py ../../stage-2 --local --small       # smoke test of the script only
+
+20 teams, 300 deployments each running the same 30 wren, heron and crane packages, 100 packages in four ecosystems, 3,000 releases
+(wren and crane texts padded to 64 characters), 600 advisories, freezes and yanks, and a plan with slots=30 on each of 180 days.
+The 30 packages each have one release to move to, so every plan can carry 9,000 upgrades in its 30 slots. Then: 50 requests in
+flight, export (1 s), import of that export (10 s), a kill and the time to the first healthy response (60 s), peak memory (3 GiB).
+"""
+import argparse
+import atexit
+import os
+import pathlib
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+
+here = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(here))
+import lib  # noqa: E402
+from lib import FEED, OPS, SCAN, dep, newkey, request, rng  # noqa: E402
+
+ap = argparse.ArgumentParser()
+ap.add_argument("stage_dir")
+ap.add_argument("--local", action="store_true")
+ap.add_argument("--small", action="store_true")
+a = ap.parse_args()
+stage = pathlib.Path(a.stage_dir).resolve()
+N_DEPS, N_ADV, DAYS = (20, 60, 6) if a.small else (300, 600, 180)
+TAG, NAME = f"verifier-s2scale-{os.getpid()}", f"verifier-s2scale-{os.getpid()}-svc"
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    PORT = sock.getsockname()[1]
+lib.BASE_URL = f"http://127.0.0.1:{PORT}"
+proc = None
+
+
+def docker(*args, ok=True, timeout=900):
+    p = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+    if ok and p.returncode != 0:
+        sys.exit(f"docker {' '.join(args)}\n{(p.stdout + p.stderr)[-2000:]}")
+    return p
+
+
+def spawn():
+    global proc
+    proc = subprocess.Popen([sys.executable, "-B", "-m", "exposure"], cwd=stage, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env={**os.environ, "PORT": str(PORT), "EXPOSURE_DATA": DATA})
+
+
+def healthy_after(t0):
+    while True:
+        try:
+            if request("GET", "/health", timeout=2).status == 200:
+                return time.monotonic() - t0
+        except Exception:  # noqa: BLE001
+            pass
+        if time.monotonic() - t0 > 90:
+            sys.exit("not healthy within 90 s")
+        time.sleep(0.1)
+
+
+if a.local:
+    fd, DATA = tempfile.mkstemp(prefix="verifier-s2scale-", suffix=".db")
+    os.close(fd)
+    os.unlink(DATA)
+    spawn()
+
+    @atexit.register
+    def _close():
+        proc.kill()
+        proc.wait()
+        for suffix in ["", "-wal", "-shm", "-journal"]:
+            pathlib.Path(DATA + suffix).unlink(missing_ok=True)
+else:
+    docker("build", "-t", TAG, str(stage))
+
+    @atexit.register
+    def _close():
+        docker("rm", "-f", "-v", NAME, ok=False)
+        docker("image", "rm", "-f", TAG, ok=False)
+
+    docker("run", "-d", "--name", NAME, "--cpus", "2", "--memory", "3g", "-e", "PORT=8080", "-p", f"127.0.0.1:{PORT}:8080", TAG)
+healthy_after(time.monotonic())
+
+times, problems = defaultdict(list), []
+
+
+def call(kind, method, path, body=None, token=OPS, ok=(200, 201), limit=1.0):
+    key = newkey() if method == "POST" and not path.startswith("/_test/") else None
+    t0 = time.monotonic()
+    try:
+        r = request(method, path, body, token=token, key=key, timeout=120)
+    except Exception as e:  # noqa: BLE001
+        problems.append(f"{kind}: {type(e).__name__}: {e} after {time.monotonic() - t0:.2f}s")
+        return None
+    times[kind].append((r.seconds, limit))
+    if r.status not in ok:
+        problems.append(f"{kind}: {r!r} for {r.what}")
+    return r
+
+
+def text(eco, major):
+    if eco == "heron":
+        return f"1!{major}.100000000.100000000.100000000.100000000"
+    head = f"{major}.0.0+" if eco == "wren" else f"{major}.0+"
+    return head + "a" * (64 - len(head))
+
+
+teams = [f"t{i:02}" for i in range(20)]
+deps = [dep(f"d{i:03}", teams[i % 20], 1 + i % 5) for i in range(N_DEPS)]
+ecos = ["wren", "heron", "crane"]
+shared = [(ecos[i % 3], f"lib{i:03}") for i in range(30)]
+rest = [(["plain", *ecos][i % 4], f"lib{i:03}") for i in range(30, 100)]
+call("reset", "POST", "/_test/reset", lib.fleet(deps, teams), ok=(204,), limit=10)
+
+
+def release_rows():
+    for e, p in shared + rest:
+        for v in range(1, 31):
+            yield {"ecosystem": e, "package": p, "version": f"{v}.0.0" if e == "plain" else text(e, v), "day": 0}
+
+
+with ThreadPoolExecutor(20) as ex:
+    list(ex.map(lambda b: call("release", "POST", "/releases", b, FEED), list(release_rows())))
+    # versions 1..29 are inside every advisory's range; 30 closes them all
+    list(ex.map(lambda i: call("advisory", "POST", "/advisories", {"advisory_id": f"ADV-{i:04}", "ecosystem": shared[i % 30][0], "package": shared[i % 30][1],
+                "ranges": [rng(None, text(shared[i % 30][0], 30))], "severity": i % 101, "likelihood": 100, "day": 0}, FEED), range(N_ADV)))
+    list(ex.map(lambda d: call("scan", "POST", f"/deployments/{d['deployment_id']}/scans",
+                {"day": 0, "packages": [{"ecosystem": e, "package": p, "version": text(e, 1)} for e, p in shared]}, SCAN), deps))
+    list(ex.map(lambda x: call("yank", "POST", "/yanks", {"ecosystem": x[0][0], "package": x[0][1], "version": text(x[0][0], x[1]), "day": 0}, FEED),
+                [(pk, v) for pk in shared for v in range(2, 9)]))
+    list(ex.map(lambda i: call("freeze", "POST", "/freezes", {"deployment_id": deps[i % N_DEPS]["deployment_id"], "from": 100000 + i, "until": 2 ** 70, "day": 0}),
+                range(40 if a.small else 1500)))
+
+s = call("summary, alone", "GET", "/summary")
+if s is not None and s.status == 200 and s.json["open_exposures"] != N_DEPS * N_ADV // (1 if a.small else 1):
+    problems.append(f"expected {N_DEPS * N_ADV} open exposures, summary says {s!r}")
+
+sizes = []
+t0 = time.monotonic()
+for day in range(1, DAYS + 1):
+    r = call("plan, 30 shared slots", "POST", "/plans", {"day": day, "slots": 30})
+    if r is not None and r.status == 201:
+        sizes.append(len(r.json["plan"]["upgrades"]))
+print(f"{DAYS} plans in {time.monotonic() - t0:.0f}s, {min(sizes, default=0)}-{max(sizes, default=0)} upgrades each", flush=True)
+if sizes and min(sizes) != N_DEPS * 30:
+    problems.append(f"every plan should carry {N_DEPS * 30} upgrades in its 30 slots; the smallest has {min(sizes)}")
+
+for _ in range(10):
+    call("summary, alone", "GET", "/summary")
+    call("exposures page 500, alone", "GET", "/exposures?limit=500")
+    call("exposures by ecosystem, alone", "GET", "/exposures?ecosystem=heron&limit=500")
+    call("deployment, alone", "GET", "/deployments/d000")
+
+jobs = []
+for i in range(200 if a.small else 1000):
+    jobs.append([("summary, 50 in flight", "GET", "/summary", None, OPS),
+                 ("exposures, 50 in flight", "GET", "/exposures?ecosystem=crane&limit=100", None, OPS),
+                 ("team exposures, 50 in flight", "GET", "/exposures?limit=100", None, "tok-t05" if not a.small else "tok-t01"),
+                 ("deployment, 50 in flight", "GET", "/deployments/d007", None, OPS),
+                 ("freeze, 50 in flight", "POST", "/freezes", {"deployment_id": "d003", "from": 200000 + i, "until": 200001 + i, "day": DAYS}, OPS),
+                 ("release, 50 in flight", "POST", "/releases", {"package": "extra", "version": f"2.0.{i}", "day": DAYS}, FEED)][i % 6])
+with ThreadPoolExecutor(50) as ex:
+    list(ex.map(lambda j: call(j[0], j[1], j[2], j[3], j[4]), jobs))
+
+ex_ = call("export", "GET", "/_test/export")
+if ex_ is not None and ex_.status == 200:
+    print(f"export size {len(ex_.raw) / 1e6:.1f} MB", flush=True)
+    t0 = time.monotonic()
+    try:
+        r = request("POST", "/_test/import", raw=ex_.raw, timeout=180)
+        times["import"].append((r.seconds, 10))
+        if r.status != 204:
+            problems.append(f"import of the full export: {r!r}")
+    except Exception as e:  # noqa: BLE001
+        problems.append(f"import of the full export: {type(e).__name__}: {e} after {time.monotonic() - t0:.1f}s")
+
+out = []
+
+
+def export_once():
+    out.append(call("export, 50 in flight", "GET", "/_test/export"))
+
+
+threads = [threading.Thread(target=export_once) for _ in range(10 if a.small else 50)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+
+before = call("summary, alone", "GET", "/summary")
+peak = None
+if not a.local:
+    p = docker("exec", NAME, "cat", "/sys/fs/cgroup/memory.peak", ok=False, timeout=30)
+    peak = int(p.stdout) if p.returncode == 0 and p.stdout.strip().isdigit() else None
+    state = docker("inspect", "-f", "{{.State.OOMKilled}}", NAME).stdout.strip()
+    if state != "false":
+        problems.append(f"container OOMKilled = {state}")
+    docker("kill", "-s", "KILL", NAME)
+    t0 = time.monotonic()
+    docker("start", NAME)
+else:
+    proc.send_signal(signal.SIGKILL)
+    proc.wait()
+    t0 = time.monotonic()
+    spawn()
+restart = healthy_after(t0)
+times["restart to first healthy"].append((restart, 60))
+after = call("summary, first after the restart", "GET", "/summary")
+if before and after and before.json != after.json:
+    problems.append(f"summary differs after the kill: {before!r} vs {after!r}")
+
+print(f"\n{'request':34} {'n':>5} {'p50':>7} {'max':>7}  limit  over")
+over_total = 0
+for kind, rows in times.items():
+    v = sorted(x for x, _ in rows)
+    limit = rows[0][1]
+    over = sum(x > limit for x in v)
+    over_total += over
+    print(f"{kind:34} {len(v):5} {v[len(v) // 2]:7.3f} {v[-1]:7.3f}  {limit:>4.0f}s {over:5}")
+if peak:
+    print(f"peak memory {peak / 2 ** 20:.0f} MiB of 3072")
+for x in problems[:15]:
+    print("PROBLEM", x)
+ok = not problems and not over_total
+print(f"\n{'PASS' if ok else 'FAIL'} [T38] {over_total} requests over their limit, {len(problems)} other problems")
+sys.exit(0 if ok else 1)
