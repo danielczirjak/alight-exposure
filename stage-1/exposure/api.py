@@ -145,7 +145,18 @@ class Service:
         return 204, None
 
     def export(self, req):
-        return OK, transfer.export_document(self.state)
+        return OK, self._cached("export", lambda state: transfer.export_document(state))
+
+    def _cached(self, name, build):
+        """A document of the committed state, rebuilt only after a write. Every write appends
+        to the state's log (reset and import make a new state), so the log length names the
+        committed state."""
+        state = self.state
+        held = state.read_cache.get(name)
+        if held is None or held[0] != len(state.log):
+            held = (len(state.log), build(state))
+            state.read_cache[name] = held
+        return held[1]
 
     def import_(self, req):
         state = transfer.import_document(req.body)
@@ -196,7 +207,7 @@ class Service:
 
     def get_summary(self, req):
         self._caller(req, {"ops"})
-        return OK, encode(self.state.summary())
+        return OK, self._cached("summary", lambda state: encode(state.summary()))
 
 
 def page_exposures(state: State, dep_ids, after, limit) -> dict:

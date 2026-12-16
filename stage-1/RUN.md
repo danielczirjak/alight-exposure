@@ -43,6 +43,9 @@ How it holds the rules:
   path, body, status, response) in one SQLite transaction (WAL, `synchronous=FULL`) before the
   reply is written. That row carries the state change, the highest day and the remembered
   response together. On start the service replays the log from the reset, then listens.
+- **Reads of the whole state**: `GET /_test/export` and `GET /summary` are built once per
+  committed state (every write appends to the log, so the log length names it) and served
+  from those bytes until the next write; a large body is written straight from them.
 - **Exact numbers**: Python integers throughout; days are stored as decimal text.
 - **Retries**: responses are remembered per caller and key with the path and a SHA-256 of the
   canonical request body; a repeat replays status and body, a mismatch is `409 idempotency_key_reuse`.

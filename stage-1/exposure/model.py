@@ -137,6 +137,7 @@ class State:
         self.dep_version = {}
         self.pkg_version = {}
         self.plan_cache = {}
+        self.read_cache = {}        # name -> (log length, bytes): export and summary
         self.reset_body = None      # the accepted reset body
         self.log = []               # canonical JSON text of [caller, key, path, body, status, response]
         self._log_digest = hashlib.sha256(b'{"_log":[')

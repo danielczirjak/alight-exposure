@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .api import Service
 
+SMALL = 64 * 1024     # bodies up to this size go out in the same write as their headers
 INTERNAL = json.dumps({"error": {"code": "internal", "message": "internal error"}}).encode()
 
 
@@ -63,9 +64,13 @@ def make_handler(service: Service):
                 self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data) if data else 0))
             self._headers_buffer.append(b"\r\n")
-            if data and self.command != "HEAD":
-                self._headers_buffer.append(data)   # headers and body in one write
-            self.flush_headers()
+            body = data if data and self.command != "HEAD" else b""
+            if len(body) <= SMALL:
+                self._headers_buffer.append(body)   # headers and body in one write
+                self.flush_headers()
+            else:
+                self.flush_headers()                # a large body (an export) is sent from
+                self.wfile.write(memoryview(body))  # the cached bytes, never copied
 
         def __getattr__(self, name):
             # Every method (HEAD, OPTIONS, TRACE, any token) goes through the router, so an
