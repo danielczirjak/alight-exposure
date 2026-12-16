@@ -4,7 +4,7 @@ Source: `starfield-buildathon-2026/challenges/exposure/spec/stage-2.md` (section
 Owner: B = builder, V = verifier (checks), R = reviewer, A = auditor, L = lead.
 States: open, built, verified, rejected. A line is verified only with check evidence from V or R.
 stage-2/ starts as a copy of the final stage-1/ (46d5a61), without stage-1/LEDGER.md. stage-1/ is frozen.
-Revision 2 (auditor second reading): T1, T6, T21, T22, T24, T25, T28, T29, T31, T32, T38, T39 restated; T40, T41 added. J2 corrected (plain upgrades never share); J3 corrected (ops token is never rotated; stale ops token means one from before a reset or import).
+Revision 2 (auditor second reading): T1, T6, T21, T22, T24, T25, T28, T29, T31, T32, T38, T39 restated; T40, T41 added. J2 corrected (plain upgrades never share); J3 corrected (ops token is never rotated; stale ops token means one from before a reset or import). T42 added from the reviewer's checklist; T25 clarified by reviewer: a remembered stage-1 answer replays without gaining ecosystem.
 
 Work items: WI-3 = copy forward, then ecosystems, versions, slots, yanks, freezes, stage-1 import and the stage-2 starting policy (B).
 WI-4 = dashboard (B). WI-5 = planner beating the stage-2 starting policy with shared slots (B).
@@ -52,3 +52,4 @@ WI-4 = dashboard (B). WI-5 = planner beating the stage-2 starting policy with sh
 | T39 | §12 | POST /yanks and POST /freezes join the remembered set: replay, key reuse, before stale_time, across restarts and imports. Keys are per caller: the same key string from t1, t2 and ops is three keys; t1 replays after its token is rotated | B | open |
 | T40 | §4/§13 | Reset and import replace yanks and freezes too: after a reset there are none, and importing a stage-1 document removes the importer's | B | open |
 | T41 | §12 | The repeated-key body comparison uses the body as sent: no ecosystem versus "ecosystem":"plain", and 2.0 versus 2.0.0, are different bodies (409 idempotency_key_reuse, never a replay); no defaulting or normalising before the body comparison | B | open |
+| T42 | Dashboard | After open or refresh, summary, rows and error state change together once every read has finished (one render), and a late answer for an older token or filter never renders over a newer one; the token input is not trimmed | B | open |
