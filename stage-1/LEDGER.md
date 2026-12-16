@@ -6,6 +6,7 @@ States: open, built, verified, rejected.
 WI-1 at 01d590a: verified by verifier (run.py 244/246, container_checks 10/10, §14 450/450 plans, scale --worst) and reviewer (harness stage 1 pass, run.py 164/164, two world_1 quarters audited, kill+restart). Rejected: R16 (50 exports in flight 1.83 s; one slots=1000 plan 1.07 s), R31 (stdlib HTML error pages), R32/R37/R43 (lone surrogate gives 500), R86 (no scan/change/grant records in export), R88 (10 of 11 single-field edits accepted with recomputed digest). Fixes owed by builder before WI-2.
 cffffcc (WI-2 + fixes): verifier accepts R3–R7, R32, R37, R43, R73–R77, R86–R90 (R89: loss −51.4% vs §14 over seeds 1–5 and 101–105, every seed lower); rejects R31 (HTML on other methods, long headers/URLs) and R16 (50 exports in flight up to 8.6 s). Reviewer partial recheck pending.
 Gap question 1 (auditor, on afb77f6): 20 unexercised requirements opened as R92–R111; R91 needs an attestation, not a check.
+FINAL: stage-1 accepted by auditor at 46d5a61 (product identical to 71540d2). Isolated harness: stage 1 pass, claimed stage 1. R108 (docker restart with 20 writers, 2,020 releases replayed) and R111 (RUN.md as written) verified. harness check: only the submission-level files missing. Known limit kept: R88 cannot detect a fully consistent rewrite with a recomputed digest.
 71540d2 (71540d29dc3b…): accepted by verifier (R16 exports+writes max 0.120 s, R31 versionless lines answered, run.py 278/278, container 13/13, kill 9/9, harness pass, R117 two imports / import+reset pass) and reviewer (R16 incl. stale-fragment publications max 0.428 s, R31 40/40 raw-socket cases, R86–R88, R17 store error path, import races incl. two imports + reset, harness pass, run.py 203/203). Remaining: auditor sign-off lines R108, R111.
 e2d365e (fixes for R16, R31, R106, R112, R116): reviewer and verifier both reject R16 (25 exports + 25 writes in flight: slowest 1.55–2.63 s, export rebuilt under the lock after every write) and R31 (request line without a version: connection closed, no bytes). Verifier passes R92–R107, R109, R110, R112–R116 and the import-linearisation check; reviewer confirms R112, R89 (fresh seeds 511–514, mean 51.8), R90. R91 closed by builder attestation.
 Gap question 2 (verifier, on 6c3895f): five more opened as R112–R116. R106 failed on cffffcc (non-ASCII and newline tokens answered 200 but could not authenticate); ruled: UTF-8 header tokens must work, header-unsafe tokens on POST /tokens are 422, reset unchanged.
@@ -124,10 +125,10 @@ Independent checks written from the spec (V). Review of each committed revision 
 | R105 | §3 | A plan on a day above 2^53, and a huge day carried through export/import and a restart, stay exact | V | verified |
 | R106 | §5 | A rotated-to token with spaces, + / = or non-ASCII characters works when answered 200 | V | verified |
 | R107 | §3 | Reset refuses a bad team_id (space, 65 characters, trailing newline) on an unreferenced team | V | verified |
-| R108 | §2 | An ordinary `docker restart` (SIGTERM) also keeps every answered response true | A | open |
+| R108 | §2 | An ordinary `docker restart` (SIGTERM) also keeps every answered response true | A | verified |
 | R109 | §13 | A forgery that edits only a remembered response (status, body, caller or key) with the digest recomputed is 422 | V | verified |
 | R110 | §13 | After a refused import, tokens, token history, keys and plans are unchanged, as well as summary, exposures and deployments | V | verified |
-| R111 | §2 | RUN.md's command, executed as written in a clean environment, builds and starts the service | A | open |
+| R111 | §2 | RUN.md's command, executed as written in a clean environment, builds and starts the service | A | verified |
 | R112 | §2 | A GET or write sent while a full-size import or reset is running still answers within its own 1 s limit | V | verified |
 | R113 | §2 | 50 scans in flight, each opening or closing about 600 exposures, all answer within 1 s | V | verified |
 | R114 | §2 | Memory stays under 3 GiB with 50 exports in flight and writes between them (several live export documents) | V | verified |
