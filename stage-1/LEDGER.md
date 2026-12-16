@@ -4,6 +4,7 @@ Source: `starfield-buildathon-2026/challenges/exposure/spec/stage-1.md` (cited a
 Owner: the seat that delivers the line. B = builder, V = verifier (checks), R = reviewer, A = auditor, L = lead.
 States: open, built, verified, rejected.
 WI-1 at 01d590a: verified by verifier (run.py 244/246, container_checks 10/10, §14 450/450 plans, scale --worst) and reviewer (harness stage 1 pass, run.py 164/164, two world_1 quarters audited, kill+restart). Rejected: R16 (50 exports in flight 1.83 s; one slots=1000 plan 1.07 s), R31 (stdlib HTML error pages), R32/R37/R43 (lone surrogate gives 500), R86 (no scan/change/grant records in export), R88 (10 of 11 single-field edits accepted with recomputed digest). Fixes owed by builder before WI-2.
+Gap question 1 (auditor, on afb77f6): 20 unexercised requirements opened as R92–R111; R91 needs an attestation, not a check.
 Revision 2 (auditor second reading): R10, R16, R17, R18, R30, R35, R43, R44, R68, R71, R87–R90 restated, R91 added. Interpretation I2 corrected: a body-id 404 (unknown team) comes after the key step and is remembered. I7: integrity over canonical parsed JSON. A line is verified only with check evidence from V or R, never from the builder alone.
 
 Work items: WI-1 = complete service per §1–§13 with the §14 starting policy as planner (B).
@@ -103,3 +104,23 @@ Independent checks written from the spec (V). Review of each committed revision 
 | R89 | §11/§14 | Planner beats the §14 starting policy on quarter loss on sample quarters; the R3–R7 oracle holds on every plan of every sample quarter played | B | open |
 | R90 | §14 | Starting policy implemented exactly as written and selectable only by environment variable (no endpoint, body field or header); the better planner is the default | B | verified |
 | R91 | §0 | No source code, API documentation or schemas from existing products in this domain are used | B | verified |
+| R92 | §13 | After an import and after a kill, restored state drives new work exactly as the exporter's would: a publication opens on a restored scan, a scan opens and closes on a restored advisory, and a plan for a new day equals the exporter's and passes R3–R7 | V | open |
+| R93 | §2 | A kill under load mid-publication (opening ~300 exposures), mid-scan, mid-rotation and mid-plan leaves each request all-or-nothing, including its remembered response | V | open |
+| R94 | §2 | Whatever was told to any caller before a kill (a GET that showed a release; already_released to a second key) still holds after it | V | open |
+| R95 | §13 | An export taken while writes are running imports cleanly, holds an effect iff it holds its remembered response, and answers within 1 s | V | open |
+| R96 | §1 | Plans raced against scans and window changes still satisfy R3–R7 against some serial order | V | open |
+| R97 | §12 | 50 concurrent requests on one key with two bodies, and again with two paths: one effect; the rest replay or 409 idempotency_key_reuse | V | open |
+| R98 | §5 | Rotation raced with writers on the old token: anything sent after the rotation's 200 arrived is 401 | V | open |
+| R99 | §2 | Worst plan search timed: 10 ranges per advisory, 3,000 releases on the 30 shared packages, deployments on different versions, no closing release; every request under 1 s | V | open |
+| R100 | §2 | Full-volume run against a container limited to 2 vCPU / 3 GiB, then a kill and a timed restart to first healthy response (< 60 s) | V | open |
+| R101 | §9 | A team's last page has has_more false when another team's exposures sort after it | V | open |
+| R102 | §9 | With 501 open exposures, limit=500 returns 500 and has_more true | V | open |
+| R103 | §9 | `?deployment_id=` (empty) is 404, not "no filter" | V | open |
+| R104 | §4 | Permission comes before query validation: feed on /exposures?limit=0 and scanner on /exposures?deployment_id=ghost are 403 | V | open |
+| R105 | §3 | A plan on a day above 2^53, and a huge day carried through export/import and a restart, stay exact | V | open |
+| R106 | §5 | A rotated-to token with spaces, + / = or non-ASCII characters works when answered 200 | V | open |
+| R107 | §3 | Reset refuses a bad team_id (space, 65 characters, trailing newline) on an unreferenced team | V | open |
+| R108 | §2 | An ordinary `docker restart` (SIGTERM) also keeps every answered response true | A | open |
+| R109 | §13 | A forgery that edits only a remembered response (status, body, caller or key) with the digest recomputed is 422 | V | open |
+| R110 | §13 | After a refused import, tokens, token history, keys and plans are unchanged, as well as summary, exposures and deployments | V | open |
+| R111 | §2 | RUN.md's command, executed as written in a clean environment, builds and starts the service | A | open |
