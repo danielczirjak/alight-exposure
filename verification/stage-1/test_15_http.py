@@ -93,3 +93,16 @@ def a_request_line_without_a_version():
     expect(out.startswith(b"HTTP/1.1 "), f"no HTTP/1.1 status line: {out[:200]!r}")
     p = problem("no version", data)
     expect(p is None, p)
+
+
+@check("R31")
+def other_request_lines_without_a_version():
+    wrong = []
+    for label, data in [("GET /health", b"GET /health\r\n\r\n"), ("GET /nope", b"GET /nope\r\n\r\n"), ("POST /plans", b"POST /plans\r\n\r\n")]:
+        out = exchange(data)
+        if not out.startswith(b"HTTP/1.1 "):
+            wrong.append(f"{label}: no HTTP/1.1 status line: {out[:200]!r}")
+        elif out.split(b" ", 2)[1][:1] != b"2" and (p := problem(label, data)):
+            wrong.append(p)
+    expect(not wrong, "\n      ".join(wrong))
+    want(request("GET", "/health"), 200, note="still serving")
