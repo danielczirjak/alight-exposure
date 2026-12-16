@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, unquote
 from . import transfer, validate as v
 from .errors import ApiError, invalid, not_found
 from .model import Advisory, Deployment, State, team_caller
-from .planner import make_plan
+from .planner import DEFAULT_POLICY, make_plan
 from .store import Store
 
 OK = 200
@@ -39,7 +39,10 @@ class Service:
         self.store = Store(data_path)
         self.state = self.store.load()
         self.lock = threading.Lock()
-        self.policy = os.environ.get("EXPOSURE_PLANNER", "starting")
+        # Only the environment selects the spec's §14 policy (for measurement); the default
+        # planner is used otherwise.
+        self.policy = "starting" if os.environ.get("EXPOSURE_PLANNER") == "starting" \
+            else DEFAULT_POLICY
 
     # ---------- entry ----------
 

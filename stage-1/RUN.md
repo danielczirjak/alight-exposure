@@ -17,6 +17,9 @@ Configuration (environment):
 |---|---|---|
 | `PORT` | `8080` | Port the HTTP server listens on |
 | `EXPOSURE_DATA` | `/var/lib/exposure/state.db` | SQLite file holding all state (kept across a container restart) |
+| `EXPOSURE_PLANNER` | unset | `starting` selects the spec's §14 starting policy, for measurement only; anything else (or unset) uses the default planner |
+
+Start in §14 mode for comparisons: `docker run --rm -e PORT=8080 -e EXPOSURE_PLANNER=starting -p 8081:8080 exposure-stage-1`.
 
 To run without Docker (Python 3.12 or newer): `PORT=8080 EXPOSURE_DATA=/tmp/exposure/state.db python3 -m exposure`.
 
@@ -28,7 +31,7 @@ To run without Docker (Python 3.12 or newer): `PORT=8080 EXPOSURE_DATA=/tmp/expo
 | `exposure/api.py` | Routing and the spec's check order: token, permission, path ids, body, repeated key, `stale_time`, state |
 | `exposure/validate.py` | Strict JSON parsing and field, id, package, version and range formats |
 | `exposure/model.py` | In-memory domain state: deployments, releases, advisories, exposures, plans, tokens |
-| `exposure/planner.py` | Plan policies; `starting` is the spec's §14 policy |
+| `exposure/planner.py` | Plan policies: `risk` (default) and `starting` (§14 exactly) |
 | `exposure/store.py` | SQLite persistence: one fsync'd transaction per accepted request |
 | `exposure/transfer.py` | `/_test/export` and `/_test/import`: digest plus invariant validation |
 
@@ -44,3 +47,23 @@ How it holds the rules:
 - **Export/import**: the document is a snapshot of all state with a SHA-256 digest over its
   canonical JSON. Import checks the digest and every invariant (formats, token history,
   exposures exactly as rule 2 gives them, fix-by days, plan rules) before replacing state.
+
+## Planner
+
+The default planner (`risk_policy` in `exposure/planner.py`) keeps every rule of §1.3 and §1.4
+and differs from §14 in two ways:
+
+1. **One slot closes everything it can.** For each (deployment, package) with open exposures it
+   picks the newest released version that leaves the least weight on that package. Usually that
+   is a version outside every known advisory, which closes all of the package's advisories at
+   once. §14 moves to the oldest version that closes only the top advisory.
+2. **Groups are ranked by the weight their upgrade removes.** The value sums the weights the
+   group would keep until the deployment's next window plus 5 days. That counts every advisory
+   on the package and a fix-by day that is about to pass (weight x5).
+
+All candidate groups that some upgrade would close are ranked, so a plan only uses fewer than
+`slots` when no closing upgrade is left (rule 4).
+
+Measure it against §14 on sample quarters, in-process, with the harness venv:
+`<venv>/bin/python -B tools/play.py --seeds 1,2,3,4,5 --policies starting,default`
+(`tools/` is not copied into the image).

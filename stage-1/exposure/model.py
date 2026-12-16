@@ -127,6 +127,7 @@ class State:
         self.plans = {}             # day -> plan json
         self.remembered = {}        # (caller, key) -> (path, body digest, status, body bytes)
         self._closing = {}          # (advisory id, version tuple) -> version tuple or None
+        self._containing = {}       # (package, version tuple) -> advisory ids whose ranges hold it
         self.dirty = set()
 
     # ---------- setup ----------
@@ -169,6 +170,7 @@ class State:
     def add_advisory_record(self, adv: Advisory):
         self.advisories[adv.advisory_id] = adv
         self.advs_by_package.setdefault(adv.package, []).append(adv.advisory_id)
+        self._containing = {}
 
     def set_exposure(self, dep_id: str, adv_id: str, exposure: Exposure):
         self.exposures.setdefault(dep_id, {})[adv_id] = exposure
@@ -226,6 +228,16 @@ class State:
                 found = candidate
                 break
         self._closing[key] = found
+        return found
+
+    def containing(self, package: str, parsed_version) -> frozenset:
+        """The advisories of `package` whose ranges hold `parsed_version`."""
+        key = (package, parsed_version)
+        found = self._containing.get(key)
+        if found is None:
+            found = frozenset(a for a in self.advs_by_package.get(package, ())
+                              if self.advisories[a].contains(parsed_version))
+            self._containing[key] = found
         return found
 
     def summary(self) -> dict:
