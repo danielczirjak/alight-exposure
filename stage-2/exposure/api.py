@@ -1,0 +1,288 @@
+"""Request handling in the spec's check order (§4):
+
+token -> permission -> path ids -> body (incl. Idempotency-Key) -> repeated key -> stale_time
+-> state. A response from the repeated-key step on is remembered for the caller's key and its
+log row is committed before the reply. One lock serialises every request.
+"""
+import json
+import os
+import threading
+from urllib.parse import parse_qs, unquote
+
+from . import ops, transfer, validate as v
+from .errors import ApiError, invalid, not_found
+from .model import State, team_caller
+from .planner import DEFAULT_POLICY, POLICIES
+from .store import Store
+
+OK = 200
+
+
+def encode(body) -> bytes:
+    return json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def header_text(value):
+    """A header value as the client meant it: header bytes arrive decoded as latin-1, and a
+    client may have sent UTF-8 (so a key or token counts in characters, not bytes)."""
+    if value is None:
+        return None
+    try:
+        return value.encode("latin-1").decode("utf-8")
+    except UnicodeError:
+        return value
+
+
+class Request:
+    __slots__ = ("method", "segments", "query", "headers", "body")
+
+    def __init__(self, method, path, query, headers, body):
+        self.method = method
+        self.segments = [unquote(s) for s in path.split("/")[1:]] if path.startswith("/") else []
+        self.query = query
+        self.headers = headers   # lower-case name -> value
+        self.body = body
+
+
+class Service:
+    def __init__(self, data_path: str):
+        self.store = Store(data_path)
+        self.state = self._load()
+        self.lock = threading.Lock()
+        self.export_lock = threading.Lock()   # one export build at a time, outside self.lock
+        # Only the environment selects the spec's §14 policy (for measurement); the default
+        # planner is used otherwise.
+        self.policy = "starting" if os.environ.get("EXPOSURE_PLANNER") == "starting" \
+            else DEFAULT_POLICY
+
+    def _load(self) -> State:
+        reset_text, entries = self.store.load()
+        if reset_text is None:
+            return State()
+        return transfer.replay(json.loads(reset_text), [json.loads(e) for e in entries],
+                               entries, verify=False)
+
+    def _plan(self, state, day, slots):
+        return POLICIES[self.policy](state, day, slots)
+
+    # ---------- entry ----------
+
+    def handle(self, method: str, path: str, query: str, headers: dict, body: bytes):
+        """Returns (status, body bytes or None)."""
+        req = Request(method, path, query, headers, body)
+        seg = req.segments
+        if method == "GET" and seg == ["health"]:
+            return OK, encode({"status": "ok"})
+        route = self._route(method, seg)
+        if route is None:
+            return 404, encode(not_found("no such endpoint").body())
+        if route in (self.reset, self.import_, self.export):
+            # These build their new state outside the lock and take it only to swap, so other
+            # requests are not held behind a large import (spec §2: each keeps its own 1 s).
+            try:
+                return route(req)
+            except ApiError as err:
+                return err.status, encode(err.body())
+        with self.lock:
+            try:
+                return route(req)
+            except ApiError as err:
+                return err.status, encode(err.body())
+            except Exception:
+                # Never leave memory ahead of disk: rebuild from what was committed.
+                self.state = self._load()
+                raise
+
+    def _swap(self, state: State, reset_text: str):
+        """Make `state` the service's state: durable first, then visible, under the lock."""
+        with self.lock:
+            try:
+                self.store.replace(reset_text, state.log)
+            except Exception:
+                self.state = self._load()
+                raise
+            self.state = state
+
+    def _route(self, method, seg):
+        if method == "POST":
+            if seg == ["_test", "reset"]:
+                return self.reset
+            if seg == ["_test", "import"]:
+                return self.import_
+            found = ops.find(seg)
+            if found is not None:
+                return lambda req: self.post(req, *found)
+        elif method == "GET":
+            n = len(seg)
+            if seg == ["_test", "export"]:
+                return self.export
+            if n == 2 and seg[0] == "deployments":
+                return self.get_deployment
+            if n == 2 and seg[0] == "advisories":
+                return self.get_advisory
+            if seg == ["exposures"]:
+                return self.get_exposures
+            if seg == ["summary"]:
+                return self.get_summary
+        return None
+
+    # ---------- check-order helpers ----------
+
+    def _caller(self, req, allowed):
+        header = req.headers.get("authorization")
+        caller = None
+        if header is not None and header.startswith("Bearer "):
+            token = header[len("Bearer "):]
+            caller = self.state.caller_of.get(token)
+            if caller is None:
+                caller = self.state.caller_of.get(header_text(token))
+        if caller is None:
+            raise ApiError(401, "unauthenticated", "missing or unknown token")
+        if ops.role_of(caller) not in allowed:
+            raise ApiError(403, "forbidden", "this caller may not make this call")
+        return caller
+
+    # ---------- the seven POSTs ----------
+
+    def post(self, req, operation, allowed):
+        state = self.state
+        caller = self._caller(req, allowed)
+        held = {}
+
+        def read_body():
+            key = header_text(req.headers.get("idempotency-key"))
+            if key is None or not 1 <= len(key) <= 200:
+                raise invalid("Idempotency-Key header of 1 to 200 characters is required")
+            held["key"] = key
+            return v.parse_json(req.body)
+
+        body, decide = operation(state, caller, req.segments, read_body, self._plan)
+        path = "/" + "/".join(req.segments)
+        status, data, recorded = ops.execute(state, caller, held["key"], path, body, decide,
+                                             encode)
+        if recorded:
+            self.store.append(state.log[-1])
+        return status, data
+
+    # ---------- /_test ----------
+
+    def reset(self, req):
+        body = v.parse_json(req.body)
+        ops.validate_reset(body)
+        state = State.from_reset(body)
+        # The validated text parses back to the same body; storing it as received keeps a
+        # large reset quick (export re-canonicalises it).
+        self._swap(state, req.body.decode("utf-8"))
+        return 204, None
+
+    def export(self, req):
+        """The document of a state the service held during this request. Under the lock only a
+        cheap capture is taken; the document is assembled outside it. One build serves every
+        export that arrived before its capture, so exports between writes share builds
+        instead of queueing one full serialisation per write."""
+        with self.lock:
+            state = self.state
+            arrived = len(state.log)
+            held = state.read_cache.get("export")
+            if held is not None and held[0] >= arrived:
+                return OK, held[1]
+        with self.export_lock:
+            held = state.read_cache.get("export")
+            if state is self.state and held is not None and held[0] >= arrived:
+                return OK, held[1]       # built by another export after this one arrived
+            with self.lock:
+                state = self.state
+                captured = len(state.log)
+                parts = transfer.capture(state)
+            data = transfer.assemble(parts)
+            held = state.read_cache.get("export")
+            if held is None or held[0] < captured:
+                state.read_cache["export"] = (captured, data)
+            return OK, data
+
+    def _cached(self, name, build):
+        """A document of the committed state, rebuilt only after a write. Every write appends
+        to the state's log (reset and import make a new state), so the log length names the
+        committed state."""
+        state = self.state
+        held = state.read_cache.get(name)
+        if held is None or held[0] != len(state.log):
+            held = (len(state.log), build(state))
+            state.read_cache[name] = held
+        return held[1]
+
+    def import_(self, req):
+        state = transfer.import_document(req.body)     # parse, check and replay: no lock
+        self._swap(state, v.canonical(state.reset_body))
+        return 204, None
+
+    # ---------- reads ----------
+
+    def get_advisory(self, req):
+        self._caller(req, {"ops"})
+        adv = ops.path_advisory(self.state, req.segments[1])
+        return OK, encode({"advisory": adv.to_json()})
+
+    def get_deployment(self, req):
+        caller = self._caller(req, {"ops", "team"})
+        dep = ops.path_deployment(self.state, caller, req.segments[1])
+        return OK, encode({"deployment": dep.to_json()})
+
+    def get_exposures(self, req):
+        caller = self._caller(req, {"ops", "team"})
+        params = parse_qs(req.query, keep_blank_values=True)
+        for name, values in params.items():
+            if name in ("deployment_id", "limit", "after") and len(values) != 1:
+                raise invalid(f"{name} may be given once")
+        limit = 100
+        if "limit" in params:
+            text = params["limit"][0]
+            if not (text.isascii() and text.isdigit()) or not 1 <= int(text) <= 500:
+                raise invalid("limit must be an integer from 1 to 500")
+            limit = int(text)
+        after = None
+        if "after" in params:
+            parts = params["after"][0].split("/")
+            if len(parts) != 2 or not all(v.ID_RE.fullmatch(p) for p in parts):
+                raise invalid("after must be <deployment_id>/<advisory_id>")
+            after = (parts[0], parts[1])
+        state = self.state
+        if "deployment_id" in params:
+            only = ops.path_deployment(state, caller, params["deployment_id"][0])
+            dep_ids = [only.deployment_id]
+        elif caller.startswith("team:"):
+            dep_ids = [d for d in state.deployment_order
+                       if team_caller(state.deployments[d].team_id) == caller]
+        else:
+            dep_ids = state.deployment_order
+        return OK, encode(page_exposures(state, dep_ids, after, limit))
+
+    def get_summary(self, req):
+        self._caller(req, {"ops"})
+        return OK, self._cached("summary", lambda state: encode(state.summary()))
+
+
+def page_exposures(state: State, dep_ids, after, limit) -> dict:
+    """Open exposures ordered by the pair (deployment_id, advisory_id), strictly after `after`."""
+    import bisect
+    start = 0 if after is None else bisect.bisect_left(dep_ids, after[0])
+    out = []
+    has_more = False
+    for dep_id in dep_ids[start:]:
+        exposures = state.exposures.get(dep_id)
+        if not exposures:
+            continue
+        adv_ids = sorted(exposures)
+        if after is not None and dep_id == after[0]:
+            adv_ids = adv_ids[bisect.bisect_right(adv_ids, after[1]):]
+        if not adv_ids:
+            continue
+        dep = state.deployments[dep_id]
+        for adv_id in adv_ids:
+            if len(out) == limit:
+                has_more = True
+                break
+            out.append(state.exposure_json(dep, adv_id, exposures[adv_id]))
+        if has_more:
+            break
+    return {"exposures": out, "has_more": has_more}
