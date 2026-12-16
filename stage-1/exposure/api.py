@@ -49,6 +49,7 @@ class Service:
         self.store = Store(data_path)
         self.state = self._load()
         self.lock = threading.Lock()
+        self.export_lock = threading.Lock()   # one export build at a time, outside self.lock
         # Only the environment selects the spec's §14 policy (for measurement); the default
         # planner is used otherwise.
         self.policy = "starting" if os.environ.get("EXPOSURE_PLANNER") == "starting" \
@@ -75,7 +76,7 @@ class Service:
         route = self._route(method, seg)
         if route is None:
             return 404, encode(not_found("no such endpoint").body())
-        if route in (self.reset, self.import_):
+        if route in (self.reset, self.import_, self.export):
             # These build their new state outside the lock and take it only to swap, so other
             # requests are not held behind a large import (spec §2: each keeps its own 1 s).
             try:
@@ -175,7 +176,29 @@ class Service:
         return 204, None
 
     def export(self, req):
-        return OK, self._cached("export", lambda state: transfer.export_document(state))
+        """The document of a state the service held during this request. Under the lock only a
+        cheap capture is taken; the document is assembled outside it. One build serves every
+        export that arrived before its capture, so exports between writes share builds
+        instead of queueing one full serialisation per write."""
+        with self.lock:
+            state = self.state
+            arrived = len(state.log)
+            held = state.read_cache.get("export")
+            if held is not None and held[0] >= arrived:
+                return OK, held[1]
+        with self.export_lock:
+            held = state.read_cache.get("export")
+            if state is self.state and held is not None and held[0] >= arrived:
+                return OK, held[1]       # built by another export after this one arrived
+            with self.lock:
+                state = self.state
+                captured = len(state.log)
+                parts = transfer.capture(state)
+            data = transfer.assemble(parts)
+            held = state.read_cache.get("export")
+            if held is None or held[0] < captured:
+                state.read_cache["export"] = (captured, data)
+            return OK, data
 
     def _cached(self, name, build):
         """A document of the committed state, rebuilt only after a write. Every write appends

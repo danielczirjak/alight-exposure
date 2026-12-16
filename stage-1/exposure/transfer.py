@@ -24,7 +24,7 @@ import json
 
 from . import ops, planner, validate as v
 from .errors import ApiError, invalid
-from .model import State, team_caller
+from .model import State, team_caller, version_text
 
 FORMAT = "exposure-state"
 VERSION = 2
@@ -38,39 +38,79 @@ def encode(body) -> bytes:
 
 # ---------- export ----------
 
-def snapshot(state: State) -> dict:
-    """Everything the log leads to, in a fixed order."""
-    return {
-        "highest_day": state.highest_day,
-        "teams": sorted(state.teams),
-        "callers": sorted([caller, token] for caller, token in state.token_of.items()),
-        "token_history": sorted(state.token_history),
-        "deployments": [
-            [d.deployment_id, d.team_id, d.criticality, list(d.windows),
-             [[name, d.packages[name]] for name in sorted(d.packages)], d.last_scan_day]
-            for d in (state.deployments[i] for i in state.deployment_order)],
-        "changes": state.changes,
-        "releases": sorted([p, ver, day] for (p, ver), day in state.release_day.items()),
-        "advisories": [state.advisories[a].to_json() for a in sorted(state.advisories)],
-        "exposures": [[dep_id, adv_id, e.opened_day, e.fix_by]
-                      for dep_id in state.deployment_order
-                      for adv_id, e in sorted(state.exposures.get(dep_id, {}).items())],
-        "plans": [state.plans[d] for d in sorted(state.plans)],
-        "remembered": sorted([caller, key, path, digest, status]
-                             for (caller, key), (path, digest, status, _body)
-                             in state.remembered.items()),
-    }
+def _fragment(state: State, kind: str, key, version, build) -> str:
+    """A canonical text cached until `version` (a change counter) moves."""
+    held = state.fragments.get((kind, key))
+    if held is None or held[0] != version:
+        held = (version, build())
+        state.fragments[(kind, key)] = held
+    return held[1]
+
+
+def capture(state: State) -> tuple:
+    """Everything the export needs, taken quickly under the lock: references to texts that are
+    never changed once made (log rows, plans, changes, remembered rows) and per-deployment,
+    per-advisory and per-package fragments rebuilt only when their counter moved."""
+    canonical = v.canonical
+    deployments, exposures = [], []
+    for dep_id in state.deployment_order:
+        dep = state.deployments[dep_id]
+        version = state.dep_version.get(dep_id, 0)
+        deployments.append(_fragment(state, "dep", dep_id, version, lambda: canonical(
+            [dep.deployment_id, dep.team_id, dep.criticality, list(dep.windows),
+             [[name, dep.packages[name]] for name in sorted(dep.packages)],
+             dep.last_scan_day])))
+        held = state.exposures.get(dep_id, {})
+        text = _fragment(state, "exp", dep_id, version, lambda: ",".join(
+            canonical([dep_id, adv_id, held[adv_id].opened_day, held[adv_id].fix_by])
+            for adv_id in sorted(held)))
+        if text:
+            exposures.append(text)
+    advisories = [_fragment(state, "adv", adv_id,
+                            state.pkg_version.get(state.advisories[adv_id].package, 0),
+                            lambda: canonical(state.advisories[adv_id].to_json()))
+                  for adv_id in sorted(state.advisories)]
+    releases = []
+    for package in sorted(state.release_versions):
+        releases.append(_fragment(state, "rel", package, state.pkg_version.get(package, 0),
+                                  lambda: ",".join(
+                                      canonical([package, text, state.release_day[(package, text)]])
+                                      for text in sorted(version_text(r) for r in
+                                                         state.release_versions[package]))))
+    if state.reset_text is None:
+        state.reset_text = canonical(state.reset_body)
+    return (state.log[:], state.reset_text, advisories,
+            canonical(sorted([c, t] for c, t in state.token_of.items())),
+            state.change_texts[:], deployments, exposures, state.highest_day,
+            state.plan_texts[:], releases, state.remembered_texts[:],
+            canonical(sorted(state.teams)), canonical(sorted(state.token_history)))
+
+
+def sections_text(parts: tuple) -> str:
+    """The snapshot sections of canonical(state), without the surrounding braces."""
+    (_log, _reset, advisories, callers, changes, deployments, exposures, highest, plans,
+     releases, remembered, teams, history) = parts
+    return "".join(('"advisories":[', ",".join(advisories), '],"callers":', callers,
+                    ',"changes":[', ",".join(changes), '],"deployments":[',
+                    ",".join(deployments), '],"exposures":[', ",".join(exposures),
+                    '],"highest_day":', str(highest), ',"plans":[', ",".join(plans),
+                    '],"releases":[', ",".join(r for r in releases if r),
+                    '],"remembered":[', ",".join(remembered), '],"teams":', teams,
+                    ',"token_history":', history))
+
+
+def assemble(parts: tuple) -> bytes:
+    """The export document from captured parts: canonical(state) and its SHA-256. Runs outside
+    the lock."""
+    whole = "".join(('{"_log":[', ",".join(parts[0]), '],"_reset":', parts[1], ",",
+                     sections_text(parts), "}")).encode("utf-8")
+    head = json.dumps({"format": FORMAT, "version": VERSION,
+                       "digest": hashlib.sha256(whole).hexdigest()}, separators=(",", ":"))
+    return b"".join((head[:-1].encode("utf-8"), b',"state":', whole, b"}"))
 
 
 def export_document(state: State) -> bytes:
-    # canonical(state) = {"_log":[...],"_reset":...,<snapshot sections in key order>}; the
-    # "_" names sort first, so the log part of the digest is kept as the log grows.
-    tail = "," + v.canonical(snapshot(state))[1:]
-    digest = state.document_digest(tail)
-    head = json.dumps({"format": FORMAT, "version": VERSION, "digest": digest},
-                      separators=(",", ":"))
-    return "".join((head[:-1], ',"state":{"_log":[', ",".join(state.log), '],"_reset":',
-                    v.canonical(state.reset_body), tail, "}")).encode("utf-8")
+    return assemble(capture(state))
 
 
 # ---------- import ----------
@@ -96,7 +136,7 @@ def import_document(raw: bytes) -> State:
         raise invalid("document digest does not match its content")
     try:
         state = replay(data["_reset"], data["_log"], texts, verify=True)
-        if v.canonical(snapshot(state)) != claimed:
+        if sections_text(capture(state)) != claimed[1:-1]:
             _fail("the snapshot is not what the log leads to")
         return state
     except ApiError as err:

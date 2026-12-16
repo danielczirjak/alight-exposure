@@ -6,7 +6,6 @@ response), after the reset body in `State.reset_body`; the log is what the store
 export carries, and replaying it rebuilds the state.
 """
 import bisect
-import hashlib
 
 from .validate import canonical, parse_version
 
@@ -127,7 +126,11 @@ class State:
         self.advs_by_package = {}   # package -> list of advisory ids
         self.exposures = {}         # deployment id -> {advisory id -> Exposure}
         self.plans = {}             # day -> plan json
-        self.changes = []           # [deployment id, day, criticality or None, windows or None]
+        # Canonical JSON texts kept as they are made, for the export (append-only, in order):
+        self.change_texts = []      # [deployment id, day, criticality or None, windows or None]
+        self.plan_texts = []        # each plan, in day order (plan days only grow)
+        self.remembered_texts = []  # [caller, key, path, body digest, status], in log order
+        self.fragments = {}         # (kind, id) -> (version, canonical text), see transfer.capture
         self.remembered = {}        # (caller, key) -> (path, body digest, status, body bytes)
         self._packages = {}         # package -> PackageIndex
         # Change counters for the planner's caches: a deployment's counter moves when what it
@@ -138,8 +141,8 @@ class State:
         self.plan_cache = {}
         self.read_cache = {}        # name -> (log length, bytes): export and summary
         self.reset_body = None      # the accepted reset body
+        self.reset_text = None      # its canonical JSON, made once for the export
         self.log = []               # canonical JSON text of [caller, key, path, body, status, response]
-        self._log_digest = hashlib.sha256(b'{"_log":[')
 
     # ---------- setup ----------
 
@@ -200,15 +203,8 @@ class State:
         self.remembered[(caller, key)] = (path, digest, status, data)
         if text is None:
             text = canonical([caller, key, path, body, status, data.decode("utf-8")])
-        self._log_digest.update((b"," if self.log else b"") + text.encode("utf-8"))
         self.log.append(text)
-
-    def document_digest(self, tail: str) -> str:
-        """SHA-256 of canonical {"_log": [...], "_reset": ...<tail>}; the log part is hashed as
-        the log grows."""
-        digest = self._log_digest.copy()
-        digest.update(('],"_reset":' + canonical(self.reset_body) + tail).encode("utf-8"))
-        return digest.hexdigest()
+        self.remembered_texts.append(canonical([caller, key, path, digest, status]))
 
     # ---------- reads ----------
 
@@ -319,15 +315,17 @@ class State:
                         self._open(dep.deployment_id, adv, day)
 
     def change(self, dep: Deployment, criticality, windows, day: int):
-        self.changes.append([dep.deployment_id, day, criticality,
-                             None if windows is None else list(windows)])
+        self.change_texts.append(canonical([dep.deployment_id, day, criticality,
+                                            None if windows is None else list(windows)]))
         if criticality is not None:
             dep.criticality = criticality
         if windows is not None:
             dep.windows = list(windows)
+        self._bump_deployment(dep.deployment_id)
 
     def add_plan(self, plan: dict):
         self.plans[plan["day"]] = plan
+        self.plan_texts.append(canonical(plan))
 
 
 class PackageIndex:
