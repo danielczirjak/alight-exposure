@@ -81,12 +81,6 @@ def day(value, name="day"):
     return int_in(value, 0, None, name)
 
 
-def string(value, name):
-    if not isinstance(value, str):
-        raise invalid(f"{name} must be a string")
-    return value
-
-
 def nonempty_string(value, name):
     if not isinstance(value, str) or value == "":
         raise invalid(f"{name} must be a non-empty string")

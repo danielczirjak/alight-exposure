@@ -237,15 +237,6 @@ class State:
             "overdue": self.highest_day > exposure.fix_by,
         }
 
-    def weight(self, dep: Deployment, adv: Advisory, exposure: Exposure, day: int) -> int:
-        """Spec §11, with the deployment's current criticality (changes never lie after `day`)."""
-        value = dep.criticality * adv.severity
-        if adv.exploited_day is not None and adv.exploited_day <= day:
-            value *= 10
-        if day > exposure.fix_by:
-            value *= 5
-        return value
-
     def package_index(self, package: str) -> "PackageIndex":
         """Release/advisory index of a package, rebuilt when the package changes."""
         version = self.pkg_version.get(package, 0)
