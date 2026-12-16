@@ -41,6 +41,7 @@ async function load() {
   } catch (err) { if (mine !== generation) return; hide(); document.getElementById('net').hidden = false; }
 }
 $('dashboard-open').onclick = () => { token = $('dashboard-token').value; if (!token) { generation++; hide(); $('dashboard-error').hidden = false; return; } load(); };
-$('dashboard-refresh').onclick = load;
-$('exposures-ecosystem').onchange = () => { if (token) load(); };
+const again = () => { if (token === null) return; token = $('dashboard-token').value; load(); };
+$('dashboard-refresh').onclick = again;
+$('exposures-ecosystem').onchange = again;
 </script>

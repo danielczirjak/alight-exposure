@@ -145,7 +145,7 @@ def the_token_input_is_a_text_input(page):
     small_fleet()
     page.goto(lib.BASE_URL + "/dashboard")
     kind = page.eval_on_selector(tid("dashboard-token"), "e => [e.tagName.toLowerCase(), e.type]")
-    expect(kind[0] == "input" and kind[1] in ("text", "password", "search"), f"dashboard-token is {kind}")
+    eq(kind, ["input", "text"], 'dashboard-token: the spec says "Text input for the ops token"')
 
 
 @check("T28", "T30", "T32")
@@ -266,6 +266,26 @@ def refresh_reads_again_and_keeps_the_token_and_the_filter(page):
     summary_shows(page)
     eq(page.input_value(tid("exposures-ecosystem")), "heron", "the filter is kept")
     eq(page.input_value(tid("dashboard-token")), OPS, "the token is kept")
+
+
+@check("T28", "T29")
+def refresh_reads_with_the_token_now_in_the_field(page):
+    # lead's ruling on "keeping the token and the ecosystem filter": refresh never changes the field or the filter, and reads with what the field holds
+    small_fleet()
+    page.goto(lib.BASE_URL + "/dashboard")
+    open_with(page, OPS)
+    shows_exactly(page, expected_rows())
+    page.select_option(tid("exposures-ecosystem"), "heron")
+    shows_exactly(page, expected_rows("heron"))
+    page.fill(tid("dashboard-token"), FEED)
+    page.click(tid("dashboard-refresh"))
+    until("refresh with the feed token in the field did not show dashboard-error", lambda: error_shown(page))
+    until("the fleet read with the ops token is still visible", lambda: fleet_visible(page) == [] or fleet_visible(page)[:5])
+    eq([page.input_value(tid("dashboard-token")), page.input_value(tid("exposures-ecosystem"))], [FEED, "heron"], "refresh changed neither the field nor the filter")
+    page.fill(tid("dashboard-token"), OPS)
+    page.click(tid("dashboard-refresh"))
+    shows_exactly(page, expected_rows("heron"))
+    until("dashboard-error stayed visible after a good refresh", lambda: not error_shown(page))
 
 
 def _refused(token):
