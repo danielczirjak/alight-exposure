@@ -59,6 +59,11 @@ def make_handler(service: Service):
             self._send(status, data)
 
         def _send(self, status, data):
+            if self.request_version not in ("HTTP/1.0", "HTTP/1.1"):
+                # A request line without a version is read as HTTP/0.9, for which the stdlib
+                # writes no status line or headers: answer as HTTP/1.1 and close.
+                self.request_version = "HTTP/1.1"
+                self.close_connection = True
             self.send_response(status)
             if data is not None:
                 self.send_header("Content-Type", "application/json")
