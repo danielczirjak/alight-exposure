@@ -1,11 +1,13 @@
 """A throwaway HTTP front for model.py, used only to prove the checks themselves run and
 pass against something that follows the spec. Not product code, not a reference design.
 
-usage: python3 stub.py PORT
+usage: python3 stub.py PORT [HOST [STATE_FILE]]   (STATE_FILE: persist after every POST,
+so container_checks.py can be self-tested with kills)
 """
 import copy
 import hashlib
 import json
+import os
 import pathlib
 import sys
 import threading
@@ -43,6 +45,23 @@ def decode(doc):
     model.open = {(d, a): e for d, a, e in s["open"]}
     model.plans = {d: p for d, p in s["plans"]}
     model.memory = {(c, k): tuple(v) for c, k, v in s["memory"]}
+
+
+HOST = sys.argv[2] if len(sys.argv) > 2 else "127.0.0.1"
+STATE = sys.argv[3] if len(sys.argv) > 3 else None
+
+
+def persist():
+    with open(STATE + ".tmp", "w") as f:
+        json.dump(encode(), f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(STATE + ".tmp", STATE)
+
+
+if STATE and os.path.exists(STATE):
+    with open(STATE) as f:
+        decode(json.load(f))
 
 
 class H(BaseHTTPRequestHandler):
@@ -83,6 +102,8 @@ class H(BaseHTTPRequestHandler):
             else:
                 out = model.handle(method, self.path, token, self.headers.get("Idempotency-Key"), raw)
             out = out[0], copy.deepcopy(out[1])
+            if STATE and method == "POST":
+                persist()
         self.answer(*out)
 
 
@@ -90,4 +111,4 @@ class S(ThreadingHTTPServer):
     request_queue_size = 256
 
 
-S(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+S((HOST, int(sys.argv[1])), H).serve_forever()

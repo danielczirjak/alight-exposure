@@ -148,14 +148,17 @@ class Model:
                 "exploited_open": sum(e["exploited"] for e in ex),
                 "risk": sum(self.weight(d, a, self.day) for d, a in self.open)}
 
-    def refresh(self, day):
+    def refresh(self, day, did=None, aid=None):
+        deps = self.deps if did is None else {did: self.deps[did]}
+        advs = self.advisories if aid is None else {aid: self.advisories[aid]}
         holds = set()
-        for did, d in self.deps.items():
-            for aid, a in self.advisories.items():
+        for i, d in deps.items():
+            for j, a in advs.items():
                 v = d["packages"].get(a["package"])
                 if v is not None and inside(v, a["ranges"]):
-                    holds.add((did, aid))
-        for k in [k for k in self.open if k not in holds]:
+                    holds.add((i, j))
+        for k in [k for k in self.open
+                  if (did is None or k[0] == did) and (aid is None or k[1] == aid) and k not in holds]:
             del self.open[k]
         for k in holds:
             if k not in self.open:
@@ -390,7 +393,7 @@ class Model:
                  "severity": b["severity"], "likelihood": b["likelihood"],
                  "published_day": day, "exploited_day": None}
             self.advisories[b["advisory_id"]] = a
-            self.refresh(day)
+            self.refresh(day, aid=b["advisory_id"])
             return 201, {"advisory": dict(a)}
         if name == "exploited":
             a = self.advisories[parts[1]]
@@ -405,7 +408,7 @@ class Model:
                     raise Refusal(409, "unknown_release")
             d = self.deps[parts[1]]
             d["packages"], d["last_scan_day"] = run, day
-            self.refresh(day)
+            self.refresh(day, did=parts[1])
             return 200, {"deployment": self.deployment(parts[1])}
         if name == "changes":
             d = self.deps[parts[1]]

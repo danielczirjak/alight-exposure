@@ -175,3 +175,12 @@ def malformed_reset_bodies():
     for raw in [b"", b"{", b"[]", b"null", b"42", b'"x"', b"\xff\xfe", b"{}"]:
         want(request("POST", "/_test/reset", raw=raw), 422, "validation_failed", f"raw {raw!r}")
     want(get("/deployments/d1"), 200, note="state unchanged")
+
+
+@check("R11", "R34", "R44")
+def teams_and_deployments_exist_only_from_the_reset():
+    want(scan("d99", {}), 404, "not_found")
+    want(change("d99", criticality=2), 404, "not_found")
+    want(get("/deployments/d99"), 404, "not_found", "neither request created it")
+    want(rotate("n1", team_id="t99"), 404, "not_found")
+    want(get("/exposures", "n1"), 401, "unauthenticated", "no team t99 and no token n1 came into being")
