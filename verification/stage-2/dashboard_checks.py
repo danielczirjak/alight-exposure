@@ -378,6 +378,39 @@ def fits_a_phone_screen(page):
     expect(w <= 392, f"at 390 px the page is {w} px wide (horizontal scrolling)")
 
 
+@check("T28", "T30", "T32")
+def summary_and_rows_appear_together(page):
+    # A reader that waits for summary-day and then reads everything else at once must not see a half-drawn page.
+    small_fleet()
+    exps = expected_rows()
+
+    def slow(route):
+        time.sleep(1.2)
+        route.continue_()
+
+    page.goto(lib.BASE_URL + "/dashboard")
+    page.route(lambda u: urlsplit(u).path == "/exposures", slow)
+    open_with(page, OPS)
+    page.locator(tid("summary-day")).wait_for(state="visible", timeout=8000)
+    got_rows = rows(page)
+    got_summary = {k: text(page, f"summary-{k}") for k in ["day", "open-exposures", "overdue", "exploited-open", "risk"]}
+    eq(got_rows, [f"exposure-{e['deployment_id']}/{e['advisory_id']}" for e in exps], "rows at the moment summary-day became visible, with GET /exposures delayed 1.2 s")
+    s_ = lib.summary()
+    eq(got_summary, {"day": str(s_["day"]), "open-exposures": str(s_["open_exposures"]), "overdue": str(s_["overdue"]), "exploited-open": str(s_["exploited_open"]), "risk": str(s_["risk"])}, "summary fields at that same moment")
+
+
+@check("T28")
+def the_token_is_not_trimmed(page):
+    body = fleet()
+    body["ops_token"] = " ops with a leading space"
+    lib.reset(body)
+    r = lib.get("/summary", body["ops_token"])
+    expect(r.status == 200, f"precondition: the API itself must accept this reset token, got {r!r}")
+    page.goto(lib.BASE_URL + "/dashboard")
+    open_with(page, body["ops_token"])
+    until("an ops token with a leading space did not open the dashboard", lambda: text(page, "summary-open-exposures") == "0" or {"error": text(page, "dashboard-error") if error_shown(page) else None})
+
+
 def main():
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     passed, failed = 0, 0
