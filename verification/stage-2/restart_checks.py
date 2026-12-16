@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 here = pathlib.Path(__file__).resolve().parent
@@ -213,6 +214,218 @@ def _():
         same_bytes(f"planner {label}, after the import and a kill", first, lib.plan(1, 4, key="kept"))
         other.close()
     main.use()
+
+
+@check("T49,T36", "the starting policy picks the oldest closing version that still fits the slots")
+def _():
+    other = Service({"EXPOSURE_PLANNER": "starting"})
+    lib.reset(fleet([dep("d1", crit=3), dep("d2", crit=3)]))
+    lib.releases("libz", "0.9.0", "1.0.0", "2.0.0", "3.0.0", eco="wren")
+    want(lib.advisory("A1", ranges=[rng("1.0.0", "1.0.1"), rng("2.0.0", "3.0.0")], severity=95, eco="wren"), 201)
+    want(lib.advisory("A2", ranges=[rng("0.9.0", "1.0.0")], severity=50, eco="wren"), 201)
+    want(lib.scan("d1", {"wren/libz": "1.0.0"}), 200)
+    want(lib.scan("d2", {"wren/libz": "0.9.0"}), 200)
+    for day, slots, expected in [(1, 1, {"d1": "3.0.0", "d2": "3.0.0"}), (2, 2, {"d1": "3.0.0", "d2": "1.0.0"})]:
+        u = want(lib.plan(day, slots), 201).json["plan"]["upgrades"]
+        eq({x["deployment_id"]: x["version"] for x in u}, expected, f"slots={slots}")
+    other.close()
+    main.use()
+
+
+@check("T48,T39", "SIGKILL with yanks, freezes and plans in flight, and an export taken during them")
+def _():
+    main.use()
+    n = 240
+    ids = [f"d{i:03}" for i in range(n)]
+    lib.reset(fleet([dep(d) for d in ids]))
+    lib.releases("libz", "1.0.0", "1.2.0", day=1)
+    lib.releases("many", *[f"1.0.{i}" for i in range(400)], day=1)
+    want(lib.advisory("A1", day=1), 201)
+    for d in ids:
+        want(lib.scan(d, {"libz": "1.0.0"}, day=1), 200)
+    sent, lock, stop = [], threading.Lock(), threading.Event()
+    day = [1]
+    exported = []
+
+    def fire(kind, what, path, body, token):
+        x = {"kind": kind, "what": what, "path": path, "body": body, "token": token, "key": lib.newkey(), "answer": None}
+        with lock:
+            sent.append(x)
+        x["answer"] = lib.request("POST", path, body, token=token, key=x["key"])
+
+    def guarded(f):
+        def run():
+            try:
+                f()
+            except (OSError, ConnectionError, lib.http.client.HTTPException):
+                pass                                   # cut off by the kill
+        return run
+
+    def yanks():
+        for i in range(400):
+            if stop.is_set():
+                return
+            fire("yank", f"1.0.{i}", "/yanks", {"package": "many", "version": f"1.0.{i}", "day": day[0]}, lib.FEED)
+            time.sleep(0.008)
+
+    def freezes():
+        for i, d in enumerate(ids):
+            if stop.is_set():
+                return
+            fire("freeze", d, "/freezes", {"deployment_id": d, "from": 10_000_000 + i, "until": 10_000_000 + i, "day": day[0]}, OPS)
+            time.sleep(0.012)
+
+    def plans():
+        for p in range(2, 500):
+            if stop.is_set():
+                return
+            day[0] = p
+            fire("plan", p, "/plans", {"day": p, "slots": 3}, OPS)
+            time.sleep(0.06)
+
+    def exports():
+        while not stop.is_set():
+            with lock:
+                before = [x for x in sent if x["answer"] is not None]
+            r = lib.request("GET", "/_test/export", timeout=30)
+            if r.status == 200:
+                exported.append((r.raw, before))
+            time.sleep(0.25)
+
+    ts = [threading.Thread(target=guarded(f)) for f in (yanks, freezes, plans, exports)]
+    for t in ts:
+        t.start()
+    time.sleep(2.2)
+    if args.local:
+        main.proc.send_signal(signal.SIGKILL)
+        main.proc.wait()
+    else:
+        docker("kill", "-s", "KILL", main.name)
+    stop.set()
+    for t in ts:
+        t.join(30)
+    if args.local:
+        main._spawn()
+    else:
+        docker("start", main.name)
+    main.wait()
+    expect(exported, "no export completed before the kill")
+
+    def judge(where, after_kill):
+        wrong, kept = [], []
+        for x in sent:
+            probe = lib.request("POST", x["path"], {**x["body"], "day": 0}, token=x["token"], key=x["key"])
+            if probe.code not in ("idempotency_key_reuse", "stale_time"):
+                wrong.append(f"{x['kind']} {x['what']}: probe answered {probe!r}")
+                continue
+            x["remembered"] = probe.code == "idempotency_key_reuse"
+            x["success"] = False
+            if x["remembered"]:
+                again = lib.request("POST", x["path"], x["body"], token=x["token"], key=x["key"])
+                x["success"] = again.status in (200, 201)
+                if after_kill and x["answer"] is not None and (again.status, again.raw) != (x["answer"].status, x["answer"].raw):
+                    wrong.append(f"{x['kind']} {x['what']}: answered {x['answer']!r} before the kill, replays {again!r}")
+            elif after_kill and x["answer"] is not None:
+                wrong.append(f"{x['kind']} {x['what']}: answered {x['answer']!r} before the kill, and no response is remembered")
+            kept.append(x)
+        highest = max([1] + [x["body"]["day"] for x in kept if x["success"]])
+        got = lib.summary()["day"]
+        if got != highest:
+            wrong.append(f"highest accepted day is {got}; the remembered successful responses say {highest}")
+        for x in kept:
+            if x["kind"] == "yank":
+                r = lib.yank("many", x["what"], day=9_000_000)
+                there = r.code == "already_yanked"
+                if there != x["success"]:
+                    wrong.append(f"yank of {x['what']}: {'yanked' if there else 'not yanked'}, but {'a success is' if x['success'] else 'no success is'} remembered")
+        for x in kept:
+            if x["kind"] == "freeze":
+                r = lib.plan(x["body"]["from"], 1000)
+                if r.status != 201:
+                    wrong.append(f"probe plan for {x['what']}: {r!r}")
+                    continue
+                there = x["what"] not in {u["deployment_id"] for u in r.json["plan"]["upgrades"]}
+                if there != x["success"]:
+                    wrong.append(f"freeze of {x['what']}: {'frozen' if there else 'not frozen'}, but {'a success is' if x['success'] else 'no success is'} remembered")
+        expect(not wrong, f"{where}: {len(wrong)} problems:\n      " + "\n      ".join(wrong[:8]))
+        return sum(x["success"] for x in kept)
+
+    total = judge("after the kill", after_kill=True)
+    raw, _ = exported[-1]
+    fresh = Service()
+    want(lib.request("POST", "/_test/import", raw=raw, timeout=60), 204, note="import of the export taken while the writes ran")
+    inside = judge("in the export taken during the writes", after_kill=False)
+    fresh.close()
+    main.use()
+    kinds = {k: sum(x["kind"] == k for x in sent) for k in ("yank", "freeze", "plan")}
+    expect(total and all(kinds.values()), f"too little was in flight: {kinds}")
+    return f"{kinds} sent, {total} effects kept after the kill, {inside} in the mid-run export"
+
+
+@check("T53,T25", "a stage-1 export with day 2^70, a rotated token in non-ASCII and a non-ASCII key replays exactly")
+def _():
+    big = 2 ** 70
+    token = "t\u00f6k\u00e9n"
+    with tempfile.TemporaryDirectory(prefix="verifier-s1-") as tmp:
+        one = f"{TAG}-stage1"
+        with socket.socket() as sk:
+            sk.bind(("127.0.0.1", 0))
+            port = sk.getsockname()[1]
+        proc = None
+        repo = stage.parent
+        try:
+            if args.local:
+                proc = subprocess.Popen([sys.executable, "-B", "-m", "exposure"], cwd=repo / "stage-1", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        env={**os.environ, "PORT": str(port), "EXPOSURE_DATA": f"{tmp}/state.db"})
+            else:
+                tar = subprocess.run(["git", "-C", str(repo), "archive", "46d5a61", "stage-1"], capture_output=True, check=True)
+                subprocess.run(["tar", "-x", "-C", tmp], input=tar.stdout, check=True)
+                docker("build", "-t", one, f"{tmp}/stage-1")
+                docker("run", "-d", "--name", one, "--cpus", "2", "--memory", "3g", "-e", "PORT=8080", "-p", f"127.0.0.1:{port}:8080", one)
+            lib.BASE_URL = f"http://127.0.0.1:{port}"
+            t0 = time.monotonic()
+            while True:
+                try:
+                    if lib.request("GET", "/health", timeout=2).status == 200:
+                        break
+                except Exception:  # noqa: BLE001
+                    pass
+                expect(time.monotonic() - t0 < 60, "the stage-1 service did not become healthy")
+                time.sleep(0.2)
+            lib.reset(fleet([dep("d1")]))
+            calls = []
+
+            def send(path, body, tok, key, status):
+                headers = {"Authorization": b"Bearer " + tok.encode("utf-8"), "Idempotency-Key": key.encode("utf-8")}
+                r = lib.request("POST", path, body, headers=headers)
+                expect(r.status == status, f"stage 1, {path} {body}: {r!r}")
+                calls.append((path, body, headers, r.status, r.raw))
+
+            send("/tokens", {"role": "feed", "token": token, "day": 1}, OPS, "rotate", 200)
+            send("/releases", {"package": "libz", "version": "1.0.0", "day": 1}, token, "cl\u00e9-\u9375", 201)
+            send("/releases", {"package": "libz", "version": "1.2.0", "day": 1}, token, "second", 201)
+            send("/deployments/d1/scans", {"day": 2, "packages": [{"package": "libz", "version": "1.0.0"}]}, lib.SCAN, "scan", 200)
+            send("/advisories", {"advisory_id": "A1", "package": "libz", "ranges": [rng("1.0.0", "1.2.0")], "severity": 95, "likelihood": 10, "day": big}, token, "advisory", 201)
+            send("/plans", {"day": big, "slots": 3}, OPS, "plan", 201)
+            raw = want(lib.request("GET", "/_test/export", timeout=30), 200).raw
+        finally:
+            if proc:
+                proc.kill()
+                proc.wait()
+            elif not args.local:
+                docker("rm", "-f", "-v", one, ok=False)
+                docker("image", "rm", "-f", one, ok=False)
+    main.use()
+    want(lib.request("POST", "/_test/import", raw=raw, timeout=60), 204, note="import of the stage-1 export")
+    wrong = []
+    for path, body, headers, status, answer in calls:
+        r = lib.request("POST", path, body, headers=headers)
+        if (r.status, r.raw) != (status, answer):
+            wrong.append(f"{path}: stage 1 sent {status} {answer[:200]!r}; stage 2 replays {r.status} {r.raw[:200]!r}")
+    expect(not wrong, "\n      ".join(wrong))
+    s_ = lib.summary()
+    eq(s_["day"], big, "the highest day, exact")
+    eq([(e["opened_day"], e["fix_by"]) for e in lib.all_exposures()], [(big, big + 7)], "the exposure opened on 2^70, exact")
 
 
 print(f"\n{sum(results)} passed, {len(results) - sum(results)} failed")

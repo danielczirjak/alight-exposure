@@ -1,6 +1,6 @@
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>selftest</title>
 <input data-testid="dashboard-token" type="text"><button data-testid="dashboard-open">open</button><button data-testid="dashboard-refresh">refresh</button>
-<p data-testid="dashboard-error" hidden>That is not the ops token.</p><p id="net" hidden>Could not reach the service.</p>
+<p data-testid="dashboard-error" hidden>That is not the ops token.</p><p id="net" data-testid="dashboard-failure" hidden>Could not reach the service.</p>
 <select data-testid="exposures-ecosystem"><option value="">all</option><option>plain</option><option>wren</option><option>heron</option><option>crane</option></select>
 <div id="fleet" hidden>
   <b data-testid="summary-day"></b> <b data-testid="summary-open-exposures"></b> <b data-testid="summary-overdue"></b> <b data-testid="summary-exploited-open"></b> <b data-testid="summary-risk"></b>

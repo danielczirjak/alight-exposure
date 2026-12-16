@@ -171,6 +171,97 @@ def the_filter_is_usable_before_open_and_after_a_refusal_and_reads_nothing_by_it
     eq(fleet_visible(page), [], "choosing an ecosystem after a refusal must not show the fleet")
 
 
+@check("T43", "T34")
+def choosing_a_filter_shows_nothing_on_a_fresh_page_or_after_a_refused_open(page):
+    # "Before dashboard-open succeeds, no summary-* or exposure-* element is visible."
+    small_fleet()
+    page.goto(lib.BASE_URL + "/dashboard")
+    page.fill(tid("dashboard-token"), OPS)
+    for eco in ["heron", "crane", ""]:
+        page.select_option(tid("exposures-ecosystem"), eco, timeout=3000)
+        time.sleep(0.7)
+        eq(fleet_visible(page), [], f"fresh page, ops token typed, {eco!r} chosen, Open never pressed")
+    open_with(page, "nobody")
+    until("dashboard-error did not appear", lambda: error_shown(page))
+    page.fill(tid("dashboard-token"), OPS)
+    page.select_option(tid("exposures-ecosystem"), "heron", timeout=3000)
+    time.sleep(1.2)
+    eq(fleet_visible(page), [], "after a refused Open, ops token typed and heron chosen, Open not pressed again")
+
+
+@check("T44", "T29")
+def choosing_a_filter_after_the_ops_token_changed_shows_the_error(page):
+    # dashboard-error: "Visible, with a message, when the token is not the ops token. No part of the fleet is shown with it."
+    small_fleet()
+    page.goto(lib.BASE_URL + "/dashboard")
+    open_with(page, OPS)
+    shows_exactly(page, expected_rows())
+    body = fleet()
+    body["ops_token"] = "ops-after-reset"
+    lib.reset(body)
+    page.select_option(tid("exposures-ecosystem"), "heron")
+    until("dashboard-error did not appear when a filter was chosen with a token from before the reset", lambda: error_shown(page))
+    until("part of the fleet is still visible next to the error", lambda: fleet_visible(page) == [] or fleet_visible(page)[:5])
+
+
+@check("T45", "T32")
+def the_first_50_are_counted_after_the_filter(page):
+    # "the first 50 exposures of GET /exposures in the chosen ecosystem"
+    ids = [f"a{i:02}" for i in range(10)] + ["z1"]
+    lib.reset(fleet([dep(d) for d in ids]))
+    lib.releases("libz", "1.0.0")
+    lib.releases("libz", "1.0", eco="heron")
+    for i in range(6):
+        want(lib.advisory(f"P{i}", ranges=[rng(None, None)]), 201)
+    for d in ids[:-1]:
+        want(lib.scan(d, {"libz": "1.0.0"}), 200)
+    for i in range(3):
+        want(lib.advisory(f"H{i}", ranges=[rng(None, None)], eco="heron"), 201)
+    want(lib.scan("z1", {"heron/libz": "1.0"}), 200)
+    page.goto(lib.BASE_URL + "/dashboard")
+    open_with(page, OPS)
+    shows_exactly(page, expected_rows())
+    page.select_option(tid("exposures-ecosystem"), "heron")
+    heron = expected_rows("heron")
+    eq([e["advisory_id"] for e in heron], ["H0", "H1", "H2"], "setup: three heron rows, all sorting after 60 plain ones")
+    shows_exactly(page, heron)
+
+
+@check("T57", "T29")
+def a_503_after_a_refusal_replaces_the_token_error_with_the_failure(page):
+    # dashboard-error: "Absent or hidden otherwise"
+    small_fleet()
+    page.goto(lib.BASE_URL + "/dashboard")
+    open_with(page, "nobody")
+    until("dashboard-error did not appear", lambda: error_shown(page))
+    page.route(lambda u: urlsplit(u).path in ("/summary", "/exposures"), lambda route: route.fulfill(status=503, body="unavailable"))
+    open_with(page, OPS)
+    until("dashboard-error stayed visible after an Open with the ops token met a 503", lambda: not error_shown(page))
+
+    def failure():
+        loc = page.locator(tid("dashboard-failure"))
+        return loc.count() > 0 and loc.first.is_visible()
+    until("dashboard-failure did not appear for the 503", failure)
+    eq(fleet_visible(page), [], "no part of the fleet was read")
+
+
+@check("T58", "T32")
+def rows_keep_api_order_for_ids_a_script_would_reorder(page):
+    # "the first 50 exposures of GET /exposures in the chosen ecosystem, in that order"; integer-like ids sort first as JS object keys
+    ids = ["B1", "a1", "10", "2"]
+    lib.reset(fleet([dep(d) for d in ids]))
+    lib.releases("libz", "1.0.0")
+    for a in ["b", "A", "10", "2"]:
+        want(lib.advisory(a, ranges=[rng(None, None)]), 201)
+    for d in ids:
+        want(lib.scan(d, {"libz": "1.0.0"}), 200)
+    page.goto(lib.BASE_URL + "/dashboard")
+    open_with(page, OPS)
+    exps = expected_rows()
+    eq([(e["deployment_id"], e["advisory_id"]) for e in exps], sorted((d, a) for d in ids for a in ["b", "A", "10", "2"]), "setup: the API's order")
+    shows_exactly(page, exps)
+
+
 @check("T28")
 def the_token_input_is_a_text_input(page):
     small_fleet()

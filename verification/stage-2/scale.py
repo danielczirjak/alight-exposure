@@ -3,6 +3,7 @@
 
     python3 -B scale.py ../../stage-2                       # container at --cpus 2 --memory 3g
     python3 -B scale.py ../../stage-2 --no-clean            # the same, with no release outside every advisory (171,000 exposures)
+    python3 -B scale.py ../../stage-2 --varied              # no clean release, five running versions, freezes ending on 60 different days
     python3 -B scale.py ../../stage-2 --local --small       # smoke test of the script only
 
 20 teams, 300 deployments each running the same 30 wren, heron and crane packages, 100 packages in four ecosystems, 3,000 releases
@@ -36,7 +37,9 @@ ap.add_argument("--local", action="store_true")
 ap.add_argument("--small", action="store_true")
 ap.add_argument("--env", action="append", default=[], help="K=V for the service, e.g. EXPOSURE_PLANNER=starting")
 ap.add_argument("--no-clean", action="store_true", help="19 advisories a package, each closed by a different release, and one holding every newer release")
+ap.add_argument("--varied", action="store_true", help="--no-clean, with five running versions and freezes ending on 60 different days, so no two groups are alike")
 a = ap.parse_args()
+a.no_clean = a.no_clean or a.varied
 stage = pathlib.Path(a.stage_dir).resolve()
 N_DEPS, N_ADV, DAYS = (20, 60, 6) if a.small else (300, 600, 180)
 TAG, NAME = f"verifier-s2scale-{os.getpid()}", f"verifier-s2scale-{os.getpid()}-svc"
@@ -138,7 +141,7 @@ def ranges_for(i):
     if not a.no_clean:
         return [rng(None, text(eco, 30))]
     nth = i // 30
-    return [rng(text(eco, 2), None)] if nth == 19 else [rng(None, text(eco, 10 + nth))]
+    return [rng(text(eco, 6 if a.varied else 2), None)] if nth == 19 else [rng(None, text(eco, 10 + nth))]
 
 
 OPEN = N_DEPS * (30 * 19 if a.no_clean else N_ADV)
@@ -148,11 +151,15 @@ with ThreadPoolExecutor(20) as ex:
     list(ex.map(lambda i: call("advisory", "POST", "/advisories", {"advisory_id": f"ADV-{i:04}", "ecosystem": shared[i % 30][0], "package": shared[i % 30][1],
                 "ranges": ranges_for(i), "severity": i % 101, "likelihood": 100, "day": 0}, FEED), range(N_ADV)))
     list(ex.map(lambda d: call("scan", "POST", f"/deployments/{d['deployment_id']}/scans",
-                {"day": 0, "packages": [{"ecosystem": e, "package": p, "version": text(e, 1)} for e, p in shared]}, SCAN), deps))
+                {"day": 0, "packages": [{"ecosystem": e, "package": p, "version": text(e, 1 + (int(d["deployment_id"][1:]) % 5 if a.varied else 0))} for e, p in shared]}, SCAN), deps))
     list(ex.map(lambda x: call("yank", "POST", "/yanks", {"ecosystem": x[0][0], "package": x[0][1], "version": text(x[0][0], x[1]), "day": 0}, FEED),
                 [(pk, v) for pk in shared for v in range(2, 9)]))
     list(ex.map(lambda i: call("freeze", "POST", "/freezes", {"deployment_id": deps[i % N_DEPS]["deployment_id"], "from": 100000 + i, "until": 2 ** 70, "day": 0}),
                 range(40 if a.small else 1500)))
+
+if a.varied:
+    with ThreadPoolExecutor(20) as ex:
+        list(ex.map(lambda i: call("freeze", "POST", "/freezes", {"deployment_id": deps[i]["deployment_id"], "from": 2, "until": 2 + (i // 5) % 60, "day": 0}), range(N_DEPS)))
 
 s = call("summary, alone", "GET", "/summary")
 if s is not None and s.status == 200 and not a.small and s.json["open_exposures"] != OPEN:
@@ -165,6 +172,11 @@ for day in range(1, DAYS + 1):
     if r is not None and r.status == 201:
         sizes.append(len(r.json["plan"]["upgrades"]))
 print(f"{DAYS} plans in {time.monotonic() - t0:.0f}s, {min(sizes, default=0)}-{max(sizes, default=0)} upgrades each", flush=True)
+if not a.no_clean and not a.small:
+    for _ in range(3):
+        r = call("filter matching nothing, 180k open", "GET", "/exposures?ecosystem=plain")
+        if r is not None and r.json != {"exposures": [], "has_more": False}:
+            problems.append(f"?ecosystem=plain with no plain exposure answered {r!r}")
 if sizes and not a.no_clean and min(sizes) != N_DEPS * 30:
     problems.append(f"every plan should carry {N_DEPS * 30} upgrades in its 30 slots; the smallest has {min(sizes)}")
 
@@ -227,6 +239,8 @@ for t in threads:
     t.join()
 
 
+call("yank", "POST", "/yanks", {"ecosystem": shared[0][0], "package": shared[0][1], "version": text(shared[0][0], 29), "day": DAYS}, FEED)
+call("plan, first after a yank", "POST", "/plans", {"day": DAYS + 1, "slots": 30})
 
 # 50 plans of 30 shared slots in flight at once, for 50 new days, 2 ms apart so that they arrive in day order. A plan overtaken by
 # a later day answers 409 stale_time, which is correct; most must be real 201s. Bodies are streamed and not parsed.
@@ -241,7 +255,7 @@ def plan_once(i, gate):
         gate.wait()
         time.sleep(0.002 * i)
         t0_ = time.monotonic()
-        c.request("POST", "/plans", body='{"day": %d, "slots": 30}' % (DAYS + 1 + i),
+        c.request("POST", "/plans", body='{"day": %d, "slots": 30}' % (DAYS + 10 + i),
                   headers={"Authorization": "Bearer " + OPS, "Idempotency-Key": newkey(), "Content-Type": "application/json"})
         r_ = c.getresponse()
         head = r_.read(200)
