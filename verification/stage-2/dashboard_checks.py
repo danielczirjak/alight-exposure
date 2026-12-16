@@ -411,6 +411,78 @@ def the_token_is_not_trimmed(page):
     until("an ops token with a leading space did not open the dashboard", lambda: text(page, "summary-open-exposures") == "0" or {"error": text(page, "dashboard-error") if error_shown(page) else None})
 
 
+@check("T33")
+def state_and_package_read_as_written_whatever_the_css(page):
+    # inner_text applies CSS text-transform, so an uppercased badge would read EXPLOITED
+    small_fleet()
+    page.goto(lib.BASE_URL + "/dashboard")
+    open_with(page, OPS)
+    shows_exactly(page, expected_rows())
+    wrong = []
+    for e in expected_rows():
+        k = f"exposure-{e['deployment_id']}/{e['advisory_id']}"
+        for n, v in [(f"{k}-state", "exploited" if e["exploited"] else "overdue" if e["overdue"] else "open"), (f"{k}-package", f"{e['ecosystem']} {e['package']}")]:
+            got = page.locator(tid(n)).inner_text()
+            if got.strip() != v:
+                wrong.append(f"{n}: inner_text is {got!r}, expected {v!r}")
+    expect(not wrong, "\n      ".join(wrong[:6]))
+
+
+def _hold(page, matches, seconds):
+    """Delay the answers to matching requests without blocking the page: fetch now, fulfil later."""
+    held = []
+
+    def handler(route):
+        held.append((time.monotonic() + seconds, route, route.fetch()))
+
+    page.route(matches, handler)
+
+    def pump(total):
+        end = time.monotonic() + total
+        while time.monotonic() < end:
+            for item in [h for h in held if h[0] <= time.monotonic()]:
+                held.remove(item)
+                try:
+                    item[1].fulfill(response=item[2])
+                except Exception:  # noqa: BLE001  the page aborted it, which is a fine way to drop a stale answer
+                    pass
+            page.wait_for_timeout(50)
+    return pump
+
+
+@check("T42", "T31")
+def a_slow_answer_for_an_older_filter_never_renders_over_the_newer_one(page):
+    small_fleet()
+    page.goto(lib.BASE_URL + "/dashboard")
+    open_with(page, OPS)
+    shows_exactly(page, expected_rows())
+    pump = _hold(page, lambda u: parse_qs(urlsplit(u).query).get("ecosystem") == ["heron"], 2.0)
+    page.select_option(tid("exposures-ecosystem"), "heron")
+    pump(0.6)
+    page.select_option(tid("exposures-ecosystem"), "crane")
+    pump(4.0)
+    eq(rows(page), [f"exposure-{e['deployment_id']}/{e['advisory_id']}" for e in expected_rows("crane")], "rows after the delayed heron answer arrived, with crane selected")
+
+
+@check("T42", "T29")
+def a_slow_answer_for_an_older_token_never_renders_over_the_newer_one(page):
+    small_fleet()
+    page.goto(lib.BASE_URL + "/dashboard")
+    state = {"first": True}
+
+    def only_first(u):
+        return urlsplit(u).path in ("/summary", "/exposures") and state["first"]
+
+    pump = _hold(page, only_first, 2.0)
+    open_with(page, OPS)
+    pump(0.6)
+    state["first"] = False
+    open_with(page, T1)
+    pump(4.5)
+    expect(error_shown(page), "a team token was entered last, but dashboard-error is not shown after the older ops answer arrived")
+    eq(fleet_visible(page), [], "the older ops read rendered the fleet over a newer team token")
+
+
 def main():
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     passed, failed = 0, 0

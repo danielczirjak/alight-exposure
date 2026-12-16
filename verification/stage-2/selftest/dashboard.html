@@ -8,7 +8,7 @@
 </div>
 <script>
 const $ = id => document.querySelector(`[data-testid="${id}"]`);
-let token = null;
+let token = null, generation = 0;
 const hide = () => { document.getElementById('fleet').hidden = true; $('exposures').replaceChildren(); };
 async function read(path) {
   const bytes = String.fromCharCode(...new TextEncoder().encode(token));
@@ -17,14 +17,17 @@ async function read(path) {
   return [r.status, r.ok ? JSON.parse(t.replace(/("(?:[^"\\]|\\.)*")|(-?\d+)/g, (m, str, num) => str ? str : '"' + num + '"')) : null];
 }
 async function load() {
+  const mine = ++generation;
   $('dashboard-error').hidden = true; document.getElementById('net').hidden = true;
   try {
     const [st, s] = await read('/summary');
+    if (mine !== generation) return;
     if (st === 401 || st === 403) { hide(); $('dashboard-error').hidden = false; return; }
     if (st !== 200) throw new Error(st);
     const eco = $('exposures-ecosystem').value;
     const [es, e] = await read('/exposures?limit=50' + (eco ? '&ecosystem=' + eco : ''));
     if (es !== 200) throw new Error(es);
+    if (mine !== generation) return;
     for (const [k, v] of [['day', s.day], ['open-exposures', s.open_exposures], ['overdue', s.overdue], ['exploited-open', s.exploited_open], ['risk', s.risk]]) $('summary-' + k).textContent = v;
     $('exposures').replaceChildren(...e.exposures.map(x => {
       const row = document.createElement('div'), id = `exposure-${x.deployment_id}/${x.advisory_id}`;
@@ -35,9 +38,9 @@ async function load() {
       return row;
     }));
     document.getElementById('fleet').hidden = false;
-  } catch (err) { hide(); document.getElementById('net').hidden = false; }
+  } catch (err) { if (mine !== generation) return; hide(); document.getElementById('net').hidden = false; }
 }
-$('dashboard-open').onclick = () => { token = $('dashboard-token').value; if (!token) { hide(); $('dashboard-error').hidden = false; return; } load(); };
+$('dashboard-open').onclick = () => { token = $('dashboard-token').value; if (!token) { generation++; hide(); $('dashboard-error').hidden = false; return; } load(); };
 $('dashboard-refresh').onclick = load;
 $('exposures-ecosystem').onchange = () => { if (token) load(); };
 </script>
