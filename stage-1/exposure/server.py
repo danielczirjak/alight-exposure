@@ -88,6 +88,10 @@ def make_handler(service: Service):
                                          "message": message or explain or "bad request"}})
             data = body.encode("utf-8", "replace")
             self.close_connection = True
+            # An unparseable request line leaves the stdlib's HTTP/0.9 default, under which it
+            # writes no status line or headers: answer as HTTP/1.1 instead.
+            if getattr(self, "request_version", "HTTP/0.9") not in ("HTTP/1.0", "HTTP/1.1"):
+                self.request_version = "HTTP/1.1"
             try:
                 self.send_response(code, message)
                 self.send_header("Content-Type", "application/json")
