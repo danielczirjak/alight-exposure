@@ -103,6 +103,20 @@ class Orders(unittest.TestCase):
         self.assertTrue(older("crane", "1.9", "1.10"))
         self.assertTrue(older("crane", "1.0~~", "1.0~"))
 
+    def test_crane_tilde_after_zero_parts(self):
+        """Verifier's T18 defect: "~" must stay older after an all-zero part and against an
+        absent revision."""
+        self.assertTrue(older("crane", "2:0~rc1", "2:0"))
+        self.assertTrue(older("crane", "1-0~", "1"))
+        self.assertTrue(older("crane", "0~", "0"))
+        self.assertTrue(older("crane", "1.0~", "1.0"))
+        self.assertTrue(older("crane", "1~~", "1~"))
+        self.assertTrue(older("crane", "1~", "1"))
+        self.assertTrue(older("crane", "0~", "00"))
+        self.assertTrue(same("crane", "0", "00"))
+        self.assertTrue(same("crane", "1-0", "1-00"))
+        self.assertTrue(older("crane", "1.0-0~", "1.0"))
+
 
 if __name__ == "__main__":
     unittest.main()

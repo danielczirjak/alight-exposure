@@ -84,20 +84,21 @@ def _char_weight(char):
 
 
 _EMPTY_PAIR = ((_END,), 0)                    # an empty non-digit run, then digits 0
+_PAIRS = LONGEST + 1                          # a part of at most 64 characters has fewer pairs
 
 
 def _crane_part(text):
-    """Alternating (non-digit run, digit run) pairs; the end of a part compares as empty
-    runs, so trailing pairs equal to that are dropped and a final marker is added."""
+    """Alternating (non-digit run, digit run) pairs, padded with empty pairs to a fixed
+    length: a part that ends compares as if followed by empty runs, so "~" (older than the end
+    of a run) stays older at every position, after zero runs and against an absent revision,
+    and two texts of the same version get equal keys."""
     pairs = []
     for letters, digits in _RUNS.findall(text):
         if not letters and not digits:
             continue
         pairs.append((tuple(_char_weight(c) for c in letters) + (_END,),
                       int(digits) if digits else 0))
-    while pairs and pairs[-1] == _EMPTY_PAIR:
-        pairs.pop()
-    return tuple(pairs) + (_EMPTY_PAIR,)
+    return tuple(pairs) + (_EMPTY_PAIR,) * (_PAIRS - len(pairs))
 
 
 def _crane(text):
