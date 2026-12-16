@@ -140,6 +140,17 @@ def nothing_of_the_fleet_is_visible_before_opening(page):
     expect(not error_shown(page), "dashboard-error is visible before anything was tried")
 
 
+@check("T34", "T28")
+def refresh_before_any_open_shows_nothing_of_the_fleet(page):
+    # "Before dashboard-open succeeds, no summary-* or exposure-* element is visible."
+    small_fleet()
+    page.goto(lib.BASE_URL + "/dashboard")
+    page.fill(tid("dashboard-token"), OPS)
+    page.click(tid("dashboard-refresh"), timeout=3000)
+    time.sleep(2.0)
+    eq(fleet_visible(page), [], "the ops token was typed and Refresh pressed, but dashboard-open never was")
+
+
 @check("T28")
 def the_token_input_is_a_text_input(page):
     small_fleet()

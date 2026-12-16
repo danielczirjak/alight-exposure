@@ -98,3 +98,43 @@ def a_refused_import_changes_no_token_key_plan_yank_or_freeze():
         want(yank("libz", "1.3.0", day=7, token="feed-2"), 409, "already_yanked", f"{label}: the yank")
     u = want(plan(10, 50), 201).json["plan"]["upgrades"]
     expect(not any(x["deployment_id"] == "d3" for x in u), f"d3 is still frozen on day 10: {u}")
+
+
+@check("T25", "T26", "R88")
+def a_stage_1_document_holding_what_stage_1_cannot_hold_is_refused():
+    """"also accepts a document exported by the stage-1 service. Every package in it is in plain." Stage 1 answers an ecosystem field with 422 and has no /yanks or /freezes, so no export of it holds these."""
+    import pathlib
+    doc = json.loads((pathlib.Path(__file__).resolve().parent / "fixtures" / "stage1.json").read_text())["export"]
+    seal = seal_of(doc)
+    compact = lambda o: hashlib.sha256(json.dumps(o, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    log, kept = doc["state"]["_log"], doc["state"]["remembered"]
+    first = next(r for r in log if r[2] == "/releases" and r[4] == 201)
+    row = next(r for r in kept if r[1] == first[1])
+    expect(row[3] == compact(first[3]), "the recorded body hash is sha256 of the canonical body; this check needs updating if that changed")
+
+    def with_ecosystem():
+        bad = copy.deepcopy(doc)
+        r = next(x for x in bad["state"]["_log"] if x[1] == first[1])
+        r[3] = {**r[3], "ecosystem": "wren"}
+        next(x for x in bad["state"]["remembered"] if x[1] == first[1])[3] = compact(r[3])
+        return bad
+
+    def with_row(path, body, status, answer):
+        bad = copy.deepcopy(doc)
+        caller = "feed" if path == "/yanks" else "ops"
+        text = json.dumps(answer, separators=(",", ":"))
+        bad["state"]["_log"].append([caller, "forged-row", path, body, status, text])
+        bad["state"]["remembered"].append([caller, "forged-row", path, compact(body), status])
+        return bad
+
+    cases = [("a release body carrying ecosystem wren", with_ecosystem()),
+             ("an added POST /yanks row", with_row("/yanks", {"package": "libz", "version": "1.3.0", "day": 9}, 200, {"yank": {"ecosystem": "plain", "package": "libz", "version": "1.3.0", "day": 9}})),
+             ("an added POST /freezes row", with_row("/freezes", {"deployment_id": "d1", "from": 10, "until": 12, "day": 9}, 201, {"freeze": {"deployment_id": "d1", "from": 10, "until": 12, "day": 9}}))]
+    wrong = []
+    for label, bad in cases:
+        bad["digest"] = seal(bad["state"])
+        r = request("POST", "/_test/import", bad, timeout=30)
+        if (r.status, r.code) != (422, "validation_failed"):
+            wrong.append(f"{label}, seal recomputed: expected 422 validation_failed, got {r!r}")
+            reset()
+    expect(not wrong, "\n      ".join(wrong))
