@@ -88,6 +88,10 @@ def request(method, path, body=None, token=None, key=None, raw=None, headers=Non
         reused = c is not None
         if c is None:
             c = conns[u.netloc] = http.client.HTTPConnection(u.hostname, u.port, timeout=timeout)
+        else:                                   # a kept connection keeps its old timeout unless told otherwise
+            c.timeout = timeout
+            if c.sock is not None:
+                c.sock.settimeout(timeout)
         t0 = time.monotonic()
         try:
             c.request(method, path, body=data, headers=h)

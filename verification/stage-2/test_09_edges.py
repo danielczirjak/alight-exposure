@@ -103,3 +103,25 @@ def a_freeze_until_2_to_the_70_answers_fast_and_holds_at_its_bounds():
         if took > 1:
             wrong.append(f"day {day}: the plan took {took:.2f}s")
     expect(not wrong, "\n      ".join(wrong))
+
+
+@check("T18", "T9")
+def crane_tilde_after_a_zero_part():
+    """"Two digit runs compare as numbers; an empty run is 0." "In this order, ~ is older than the end of a run." A part that is all zero is not an absent part."""
+    wrong = []
+    n = iter(range(1000))
+    for a, b in [("0~", "0"), ("0~1", "0"), ("00~", "0"), ("2:0~rc1", "2:0"), ("1-0~", "1-0"), ("1-0~", "1"), ("1-00~1", "1")]:
+        if not older("crane", a, b, f"Z{next(n)}"):
+            wrong.append(f"{a!r} must be older than {b!r}")
+        if older("crane", b, a, f"Z{next(n)}"):
+            wrong.append(f"{b!r} must not be older than {a!r}")
+    expect(not wrong, "\n      ".join(wrong))
+
+
+@check("T18", "R2", "T20")
+def a_deployment_on_a_pre_release_of_0_is_exposed_and_upgraded():
+    releases("libz", "0~rc1", "0", eco="crane")
+    want(advisory("A1", ranges=[rng(None, "0")], eco="crane"), 201)
+    want(scan("d1", {"crane/libz": "0~rc1"}), 200)
+    eq([e["advisory_id"] for e in all_exposures()], ["A1"], "running 0~rc1, advisory fixed at 0: ~ makes it older, so A1 is open on d1")
+    eq(want(plan(1, 5), 201).json["plan"]["upgrades"], [{"deployment_id": "d1", "ecosystem": "crane", "package": "libz", "version": "0"}], "and the plan closes it")

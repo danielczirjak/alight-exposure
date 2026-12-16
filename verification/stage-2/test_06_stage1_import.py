@@ -147,8 +147,12 @@ def an_edited_stage_1_export_with_its_seal_recomputed_is_refused():
 
     load()
     before = (want(get("/summary", TOK["ops"]), 200).json, want(get("/exposures", TOK["ops"]), 200).json)
+    # One value in this fixture is never observed: d2's criticality at reset, overwritten on day 7 before any answer showed it. Stage 1,
+    # reset with 3 there and sent the same 21 requests, exports exactly the document that edit produces, so it IS a document stage 1 produces
+    # (§13 refuses only "a document the service did not produce").
+    unobservable = {("_reset", "deployments", 1, "criticality")}
     wrong, n = [], 0
-    for path, value in list(leaves(doc["state"])):
+    for path, value in [x for x in leaves(doc["state"]) if x[0] not in unobservable]:
         bad = copy.deepcopy(doc)
         o = bad["state"]
         for p in path[:-1]:

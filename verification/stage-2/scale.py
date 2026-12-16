@@ -11,6 +11,7 @@ flight, export (1 s), import of that export (10 s), a kill and the time to the f
 """
 import argparse
 import atexit
+import http.client
 import os
 import pathlib
 import signal
@@ -184,14 +185,30 @@ if ex_ is not None and ex_.status == 200:
     except Exception as e:  # noqa: BLE001
         problems.append(f"import of the full export: {type(e).__name__}: {e} after {time.monotonic() - t0:.1f}s")
 
-out = []
+def export_once(gate):
+    # streamed and discarded, never parsed: 50 threads parsing 20 MB of JSON would time the client, not the service
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=120)
+    t0_ = time.monotonic()
+    try:
+        c.connect()
+        gate.wait()
+        t0_ = time.monotonic()
+        c.request("GET", "/_test/export")
+        r_ = c.getresponse()
+        while r_.read(1 << 20):
+            pass
+        times["export, 50 in flight"].append((time.monotonic() - t0_, 1.0))
+        if r_.status != 200:
+            problems.append(f"export, 50 in flight: status {r_.status}")
+    except Exception as e:  # noqa: BLE001
+        problems.append(f"export, 50 in flight: {type(e).__name__}: {e} after {time.monotonic() - t0_:.2f}s")
+    finally:
+        c.close()
 
 
-def export_once():
-    out.append(call("export, 50 in flight", "GET", "/_test/export"))
-
-
-threads = [threading.Thread(target=export_once) for _ in range(10 if a.small else 50)]
+width = 10 if a.small else 50
+gate = threading.Barrier(width)
+threads = [threading.Thread(target=export_once, args=(gate,)) for _ in range(width)]
 for t in threads:
     t.start()
 for t in threads:
