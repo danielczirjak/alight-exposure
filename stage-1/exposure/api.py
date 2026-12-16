@@ -64,6 +64,13 @@ class Service:
         route = self._route(method, seg)
         if route is None:
             return 404, encode(not_found("no such endpoint").body())
+        if route in (self.reset, self.import_):
+            # These build their new state outside the lock and take it only to swap, so other
+            # requests are not held behind a large import (spec §2: each keeps its own 1 s).
+            try:
+                return route(req)
+            except ApiError as err:
+                return err.status, encode(err.body())
         with self.lock:
             try:
                 return route(req)
@@ -73,6 +80,16 @@ class Service:
                 # Never leave memory ahead of disk: rebuild from what was committed.
                 self.state = self._load()
                 raise
+
+    def _swap(self, state: State, reset_text: str):
+        """Make `state` the service's state: durable first, then visible, under the lock."""
+        with self.lock:
+            try:
+                self.store.replace(reset_text, state.log)
+            except Exception:
+                self.state = self._load()
+                raise
+            self.state = state
 
     def _route(self, method, seg):
         if method == "POST":
@@ -147,8 +164,7 @@ class Service:
         state = State.from_reset(body)
         # The validated text parses back to the same body; storing it as received keeps a
         # large reset quick (export re-canonicalises it).
-        self.store.replace(req.body.decode("utf-8"), [])
-        self.state = state
+        self._swap(state, req.body.decode("utf-8"))
         return 204, None
 
     def export(self, req):
@@ -166,9 +182,8 @@ class Service:
         return held[1]
 
     def import_(self, req):
-        state = transfer.import_document(req.body)
-        self.store.replace(v.canonical(state.reset_body), state.log)
-        self.state = state
+        state = transfer.import_document(req.body)     # parse, check and replay: no lock
+        self._swap(state, v.canonical(state.reset_body))
         return 204, None
 
     # ---------- reads ----------
