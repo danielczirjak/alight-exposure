@@ -22,6 +22,17 @@ def encode(body) -> bytes:
     return json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
+def header_text(value):
+    """A header value as the client meant it: header bytes arrive decoded as latin-1, and a
+    client may have sent UTF-8 (so a key or token counts in characters, not bytes)."""
+    if value is None:
+        return None
+    try:
+        return value.encode("latin-1").decode("utf-8")
+    except UnicodeError:
+        return value
+
+
 class Request:
     __slots__ = ("method", "segments", "query", "headers", "body")
 
@@ -123,11 +134,7 @@ class Service:
             token = header[len("Bearer "):]
             caller = self.state.caller_of.get(token)
             if caller is None:
-                # Header bytes arrive decoded as latin-1; a client may have sent UTF-8.
-                try:
-                    caller = self.state.caller_of.get(token.encode("latin-1").decode("utf-8"))
-                except UnicodeError:
-                    pass
+                caller = self.state.caller_of.get(header_text(token))
         if caller is None:
             raise ApiError(401, "unauthenticated", "missing or unknown token")
         if ops.role_of(caller) not in allowed:
@@ -142,7 +149,7 @@ class Service:
         held = {}
 
         def read_body():
-            key = req.headers.get("idempotency-key")
+            key = header_text(req.headers.get("idempotency-key"))
             if key is None or not 1 <= len(key) <= 200:
                 raise invalid("Idempotency-Key header of 1 to 200 characters is required")
             held["key"] = key
