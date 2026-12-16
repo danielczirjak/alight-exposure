@@ -129,6 +129,10 @@ def post_token(state, caller, segs, read_body, plan_source):
         raise invalid("name exactly one of role and team_id")
     body = v.obj(raw, ("role" if "role" in raw else "team_id", "token", "day"))
     token = v.nonempty_string(body["token"], "token")
+    if token != token.strip(" \t") or any(ord(c) < 32 or ord(c) == 127 for c in token):
+        # HTTP trims a header value and cannot carry control characters: such a token could
+        # never authenticate, so the caller would be locked out.
+        raise invalid("token must be sendable in an Authorization header")
     v.day(body["day"])
     if "role" in body:
         if body["role"] not in ("feed", "scanner"):

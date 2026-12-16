@@ -103,7 +103,14 @@ class Service:
         header = req.headers.get("authorization")
         caller = None
         if header is not None and header.startswith("Bearer "):
-            caller = self.state.caller_of.get(header[len("Bearer "):])
+            token = header[len("Bearer "):]
+            caller = self.state.caller_of.get(token)
+            if caller is None:
+                # Header bytes arrive decoded as latin-1; a client may have sent UTF-8.
+                try:
+                    caller = self.state.caller_of.get(token.encode("latin-1").decode("utf-8"))
+                except UnicodeError:
+                    pass
         if caller is None:
             raise ApiError(401, "unauthenticated", "missing or unknown token")
         if ops.role_of(caller) not in allowed:
