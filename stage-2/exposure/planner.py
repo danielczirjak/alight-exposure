@@ -19,8 +19,8 @@ Upgrades are listed by (deployment_id, ecosystem, package); the spec sets no ord
 fixed one lets a plan be stored compactly (`compact`/`expand`).
 """
 import bisect
-import operator
 import heapq
+from itertools import accumulate
 
 from .model import State, fix_by_delta
 
@@ -91,7 +91,7 @@ class _Group:
     (some allowed release closes them) sorted by fix-by day, with the best (-w, advisory id,
     closing version) before and from each position, w = severity x (10 if exploited)."""
     __slots__ = ("pkg_version", "members", "closable_fix_bys", "low_best", "high_best",
-                 "closable", "fix_bys", "w_sum", "wf_sum")
+                 "closable", "fix_bys", "w_sum", "wf_sum", "deadlines", "targets", "clean")
 
 
 def _groups(state: State, dep_id: str):
@@ -103,41 +103,76 @@ def _groups(state: State, dep_id: str):
         advisories = state.advisories
         for adv_id in state.exposures.get(dep_id, ()):
             members.setdefault(advisories[adv_id].key, []).append(adv_id)
-        cached = (version, members, {})
+        cached = (version, {key: tuple(sorted(ids)) for key, ids in members.items()}, {})
         state.plan_cache[dep_id] = cached
     return cached
 
 
-def _group(state: State, dep, package, members: list, entries: dict) -> _Group:
+def _first_closer(index, members, running, shared):
+    """The first newer release that closes anything, or the end of the release list.
+
+    A bit marks a release position. For a fixed set of open advisories, skipping
+    releases inside all of them cannot change any advisory's oldest closer.
+    """
+    key = ("closers", members)
+    possible = shared.get(key)
+    if possible is None:
+        all_positions = (1 << len(index.releases)) - 1
+        common = all_positions
+        for advisory in members:
+            covered = 0
+            for start, end in index.spans[advisory]:
+                covered |= (1 << end) - (1 << start)
+            common &= covered
+            if not common:
+                break
+        possible = shared[key] = all_positions ^ common
+    start = bisect.bisect_right(index.releases, running)
+    newer = possible >> start
+    return start + (newer & -newer).bit_length() - 1 if newer else len(index.releases)
+
+
+def _group(state: State, dep, package, members: tuple, entries: dict) -> _Group:
+    """Share only within the current mutation generation. Unchanged deployments
+    can seed the new table from their live entries; rescans drop those entries.
+    """
     version = state.pkg_version.get(package, 0)
-    group = entries.get(package)
-    if group is not None and group.pkg_version == version:
-        return group
+    shared = state.plan_work.setdefault(package, {})
+    cached = entries.get(package)
+    if cached is not None and cached[1].pkg_version == version:
+        signature, group = cached
+        return shared.setdefault(signature, group)
     exposures = state.exposures[dep.deployment_id]
     advisories = state.advisories
     running = dep.parsed[package]
     index = state.package_index(package)
-    # Groups of one package with the same running version, open advisories and fix-by days
-    # build the same (never modified) entry: share it until the package changes.
-    same_key = ("group", running, tuple(members), tuple(exposures[a].fix_by for a in members))
-    group = index.planning.get(same_key)
+    first = _first_closer(index, members, running, shared)
+    deadlines = tuple(exposures[adv_id].fix_by for adv_id in members)
+    same_key = ("group", first, members, deadlines)
+    group = shared.get(same_key)
     if group is not None:
-        entries[package] = group
+        entries[package] = (same_key, group)
         return group
     group = _Group()
     group.pkg_version = version
     group.members = members
-    shared_key = (running, frozenset(members))
-    closing = index.planning.get(shared_key)
+    group.deadlines = deadlines
+    group.clean = index.clean[-1] if index.clean and index.clean[-1] > running else None
+    shared_key = ("closing", first, members)
+    closing = shared.get(shared_key)
     if closing is None:
         closing = {adv_id: index.closing(adv_id, running) for adv_id in members}
-        index.planning[shared_key] = closing
+        shared[shared_key] = closing
     rows = sorted(
         (exposures[a].fix_by, (-(advisories[a].severity
                                  * (10 if advisories[a].exploited_day is not None else 1)),
                                a, closing[a]))
         for a in members if closing[a] is not None)
     group.closable = {row[1][1] for row in rows}
+    targets = {bisect.bisect_left(index.releases, closing[adv_id]) for adv_id in group.closable}
+    if targets:
+        targets.add(len(index.releases) - 1)
+    group.targets = sorted(targets)
     every = sorted((exposures[a].fix_by, advisories[a].severity
                     * (10 if advisories[a].exploited_day is not None else 1)) for a in members)
     group.fix_bys = [row[0] for row in every]
@@ -149,8 +184,8 @@ def _group(state: State, dep, package, members: list, entries: dict) -> _Group:
     group.closable_fix_bys = [row[0] for row in rows]
     group.low_best = _prefix_min([row[1] for row in rows])
     group.high_best = _prefix_min([row[1] for row in reversed(rows)])[::-1]
-    entries[package] = group
-    index.planning[same_key] = group
+    entries[package] = (same_key, group)
+    shared[same_key] = group
     return group
 
 
@@ -179,19 +214,25 @@ def _best(group, crit, day):
 
 def starting_policy(state: State, day: int, slots: int) -> list:
     """The stage-2 starting policy from the per-group caches (same plans as the reference)."""
-    advisories = state.advisories
+    eligible = tuple(dep_id for dep_id, exposures in state.exposures.items()
+                     if exposures and _eligible(state, state.deployments[dep_id], day))
+    previous = state.plan_work.get("starting")
+    if previous is not None:
+        signature, since, until, upgrades = previous
+        if signature == (eligible, slots) and since <= day <= until:
+            return upgrades
+    until = float("inf")
     ranked = []
-    for dep_id, exposures in state.exposures.items():
-        if not exposures:
-            continue
+    for dep_id in eligible:
         dep = state.deployments[dep_id]
-        if not _eligible(state, dep, day):
-            continue
         _version, members, entries = _groups(state, dep_id)
         for package, ids in members.items():
             group = _group(state, dep, package, ids, entries)
             best = _best(group, dep.criticality, day)
             if best is not None:
+                split = bisect.bisect_left(group.closable_fix_bys, day)
+                if split < len(group.closable_fix_bys):
+                    until = min(until, group.closable_fix_bys[split])
                 ranked.append(((best[0], dep_id, best[1]), dep, package, group, best[2]))
     ranked.sort(key=lambda item: item[0])
     chosen, used, in_plan = {}, 0, {}
@@ -225,7 +266,9 @@ def starting_policy(state: State, day: int, slots: int) -> list:
             if pick not in index.inside(version):
                 chosen[(dep.deployment_id, package)] = version
                 break
-    return _listed(state, chosen)
+    upgrades = _listed(state, chosen)
+    state.plan_work["starting"] = ((eligible, slots), day, until, upgrades)
+    return upgrades
 
 
 def _best_outside(state, dep, group, excluded, day):
@@ -272,160 +315,124 @@ def _group_value(group, crit, day, days):
     return crit * (days * w_sum[-1] + 4 * late)
 
 
-def _options(state: State, dep, package, group, day, days, index, shared):
-    """[(version key, gain)] for upgrading the group: the newest release outside every
-    advisory when one is newer than what runs (it closes everything and opens nothing);
-    otherwise each open advisory's closing version and the newest release, each valued by
-    what it closes minus what it would open.
-
-    Without a clean release the gains depend on the deployment only through its criticality
-    (a factor of every value) and how many of the `days` each open exposure would be overdue,
-    so within one plan groups that agree on those share one computation (`shared`)."""
-    running = dep.parsed[package]
-    crit = dep.criticality
-    if index.clean and index.clean[-1] > running:
-        return [(index.clean[-1], _group_value(group, crit, day, days))]
-    exposures = state.exposures[dep.deployment_id]
+def _options(state, group, day, days, index):
+    """Gains per unit of criticality, indexed by position in the allowed releases."""
+    if group.clean is not None:
+        position = bisect.bisect_left(index.releases, group.clean)
+        return [(position, _group_value(group, 1, day, days))]
     edge = day + days - 1
-    lateness = tuple(min(days, max(0, edge - exposures[a].fix_by)) for a in group.members)
-    key = (package, running, tuple(group.members), days, lateness)
-    base = shared.get(key)
-    if base is None:
-        base = _base_options(state, group, running, day, days, index, exposures)
-        shared[key] = base
-    return [(version, crit * gain) for version, gain in base]
+    lateness = {adv_id: min(days, max(0, edge - deadline))
+                for adv_id, deadline in zip(group.members, group.deadlines)}
+    return _base_options(state, group, days, index, lateness)
 
 
-class _Candidates:
-    """Per (running version, open advisories) of a package, cached in its index until the
-    package, one of its releases or one of its advisories changes: what each candidate
-    version (each open advisory's closing version and the newest release) closes and opens.
+def _base_options(state, group, days, index, lateness):
+    """Subtract the exposures remaining at each target from the cost of staying.
 
-    An exposure of weight w that stays `days` days with `late` of them overdue holds
-    w * (days + 4 * late) (`_held`), so a candidate's gain is days * (weight it closes)
-    + 4 * (overdue weight it closes) - (what it opens, which depends only on `days`)."""
-    __slots__ = ("weights", "versions", "closed", "closed_weight", "opened", "opened_cost")
-
-    def __init__(self, state: State, group, running, index):
-        advisories = state.advisories
-        members = group.members
-        self.weights = [_static_weight(advisories[a]) for a in members]
-        versions = {index.closing(a, running) for a in group.closable}
-        if index.releases and index.releases[-1] > running:
-            versions.add(index.releases[-1])
-        versions.discard(None)
-        self.versions, self.closed, self.closed_weight, self.opened = [], [], [], []
-        for version in sorted(versions):
-            inside = index.inside(version)
-            closed = [p for p, a in enumerate(members) if a not in inside]
-            if not closed:
-                continue                                  # closes nothing
-            self.versions.append(version)
-            self.closed.append(_picker(closed))
-            self.closed_weight.append(sum(self.weights[p] for p in closed))
-            self.opened.append(tuple((_static_weight(advisories[a]), fix_by_delta(advisories[a].severity))
-                                     for a in inside if a not in members))
-        self.opened_cost = {}
-
-    def costs(self, days):
-        """What each candidate would newly open, held over `days` days from today."""
-        found = self.opened_cost.get(days)
-        if found is None:
-            found = [sum(_held(1, w, delta, 0, days) for w, delta in opened) for opened in self.opened]
-            self.opened_cost[days] = found
-        return found
+    Each merged advisory span contributes its weight once at the start and removes
+    it at the end. An existing exposure keeps its deadline; a new one starts today.
+    A newest release closing nothing cannot have a positive gain.
+    """
+    changes = [0] * (len(index.releases) + 1)
+    staying = 0
+    for adv_id, spans in index.spans.items():
+        advisory = state.advisories[adv_id]
+        weight = advisory.severity * (10 if advisory.exploited_day is not None else 1)
+        if adv_id in lateness:
+            cost = weight * (days + 4 * lateness[adv_id])
+            staying += cost
+        else:
+            cost = _held(1, weight, fix_by_delta(advisory.severity), 0, days)
+        for start, end in spans:
+            changes[start] += cost
+            changes[end] -= cost
+    remaining = list(accumulate(changes))
+    return [(position, staying - remaining[position]) for position in group.targets]
 
 
-def _static_weight(adv):
-    return adv.severity * (10 if adv.exploited_day is not None else 1)
+def _cohorts(state, day):
+    """Group equal targets, deadlines and lookahead; only criticality scales the gains.
 
-
-def _picker(positions):
-    """A function returning the values at `positions` of a list, as a tuple."""
-    if len(positions) == 1:
-        only = positions[0]
-        return lambda values: (values[only],)
-    return operator.itemgetter(*positions)
-
-
-def _base_options(state: State, group, running, day, days, index, exposures):
-    """`_options` for criticality 1 (every value is linear in it)."""
-    key = ("candidates", running, tuple(group.members))
-    found = index.planning.get(key)
-    if found is None:
-        found = index.planning[key] = _Candidates(state, group, running, index)
-    edge = day + days - 1
-    overdue = None
-    for p, a in enumerate(group.members):
-        fix_by = exposures[a].fix_by
-        if fix_by < edge:
-            if overdue is None:
-                overdue = [0] * len(group.members)
-            overdue[p] = found.weights[p] * (days if fix_by < day else edge - fix_by)
-    costs = found.costs(days)
-    if overdue is None:
-        return [(version, days * weight - cost)
-                for version, weight, cost in zip(found.versions, found.closed_weight, costs)]
-    return [(version, days * weight + 4 * sum(pick(overdue)) - cost)
-            for version, weight, pick, cost in zip(found.versions, found.closed_weight, found.closed, costs)]
-
-
-def shared_policy(state: State, day: int, slots: int) -> list:
-    """Pick slots by the weight they remove: a non-plain (package, release) slot moves every
-    eligible deployment that gains from it; a plain upgrade is a slot of its own. Greedy by
-    gain; then, if slots remain, closing upgrades until rule 4 is met."""
-    groups = []          # (dep, package, group, days) of every eligible group with a closer
-    for dep_id, exposures in state.exposures.items():
-        if not exposures:
-            continue
+    A package or deployment mutation clears plan_work. Between mutations only the
+    eligible deployments and their next allowed days can change this partition.
+    """
+    eligible = [(dep_id, _next_allowed(state, state.deployments[dep_id], day) + LOOKAHEAD)
+                for dep_id, exposures in state.exposures.items()
+                if exposures and _eligible(state, state.deployments[dep_id], day)]
+    previous = state.plan_work.get("cohorts")
+    if previous is not None and previous[0] == eligible:
+        return previous[1]
+    grouped = {}
+    for dep_id, days in eligible:
         dep = state.deployments[dep_id]
-        if not _eligible(state, dep, day):
-            continue
-        days = _next_allowed(state, dep, day) + LOOKAHEAD
         _version, members, entries = _groups(state, dep_id)
         for package, ids in members.items():
             group = _group(state, dep, package, ids, entries)
             if group.closable:
-                groups.append((dep, package, group, days))
+                grouped.setdefault((package, group, days), []).append(dep)
+    cohorts = [(package, group, days, deps, sum(dep.criticality for dep in deps))
+               for (package, group, days), deps in grouped.items()]
+    state.plan_work["cohorts"] = (eligible, cohorts)
+    state.plan_work.pop("selection", None)
+    return cohorts
 
-    shared = {}          # (package, version) -> {deployment id: gain}
-    single = []          # (gain, deployment id, package, version) for plain groups
-    computed = {}        # options shared by groups that value them alike (see _options)
-    for dep, package, group, days in groups:
+
+def shared_policy(state: State, day: int, slots: int) -> list:
+    """Greedy by total positive gain. A shared slot takes whole cohorts, but
+    plain slots and the rule-4 fallback still choose individual deployments.
+    """
+    if not slots:
+        return []
+    cohorts = _cohorts(state, day)
+    shared = {}
+    heap = []
+    for number, (package, group, days, deps, scale) in enumerate(cohorts):
         index = state.package_index(package)
-        options = _options(state, dep, package, group, day, days, index, computed)
+        options = _options(state, group, day, days, index)
         if package[0] == "plain":
-            if options:
-                version, gain = max(options, key=lambda o: (o[1], o[0]))
-                single.append((gain, dep.deployment_id, package, version))
+            position, gain = max(options, key=lambda option: (option[1], option[0]))
+            if gain > 0:
+                heap.extend((-gain * dep.criticality, 1, dep.deployment_id, package, position)
+                            for dep in deps)
         else:
-            for version, gain in options:
+            for position, gain in options:
                 if gain > 0:
-                    shared.setdefault((package, version), {})[dep.deployment_id] = gain
+                    shared.setdefault((package, position), []).append((number, gain * scale))
 
-    chosen, used = {}, 0
-    heap = [(-gain, 1, dep_id, package, version) for gain, dep_id, package, version in single
-            if gain > 0]
-    heap += [(-sum(gains.values()), 0, "", package, version)
-             for (package, version), gains in shared.items()]
+    heap.extend((-sum(gain for _, gain in gains), 0, "", package, position)
+                for (package, position), gains in shared.items())
     heapq.heapify(heap)
+    selected, plain, used = {}, {}, 0
     while heap and used < slots:
-        negative, kind, dep_id, package, version = heapq.heappop(heap)
+        negative, kind, dep_id, package, position = heapq.heappop(heap)
         if kind == 1:
-            if (dep_id, package) not in chosen:
-                chosen[(dep_id, package)] = version
-                used += 1
-            continue
-        gains = {d: g for d, g in shared[(package, version)].items()
-                 if (d, package) not in chosen}
-        total = sum(gains.values())
-        if total != -negative:                         # some of its deployments were taken
-            if total > 0:
-                heapq.heappush(heap, (-total, 0, "", package, version))
-            continue
-        for d in gains:
-            chosen[(d, package)] = version
+            plain[(dep_id, package)] = position
+        else:
+            gains = shared[(package, position)]
+            total = sum(gain for number, gain in gains if number not in selected)
+            if total != -negative:
+                if total > 0:
+                    heapq.heappush(heap, (-total, 0, "", package, position))
+                continue
+            for number, _gain in gains:
+                selected.setdefault(number, position)
         used += 1
+
+    complete = used == slots or len(selected) == len(cohorts)
+    previous = state.plan_work.get("selection")
+    if complete and previous is not None and previous[:2] == (selected, plain):
+        return previous[2]
+    chosen = {(dep_id, package): state.package_index(package).releases[position]
+              for (dep_id, package), position in plain.items()}
+    for number, position in selected.items():
+        package, _group_entry, _days, deps, _scale = cohorts[number]
+        version = state.package_index(package).releases[position]
+        for dep in deps:
+            chosen[(dep.deployment_id, package)] = version
+    if complete:
+        upgrades = _listed(state, chosen)
+        state.plan_work["selection"] = (selected, plain, upgrades)
+        return upgrades
 
     if used < slots:                                    # rule 4: close what can be closed
         in_plan = {}
@@ -433,7 +440,7 @@ def shared_policy(state: State, day: int, slots: int) -> list:
             if package[0] != "plain":
                 in_plan.setdefault(package, set()).add(version)
         rest = sorted(((-_best(g, dep.criticality, day)[0], dep.deployment_id, package, dep, g)
-                       for dep, package, g, _days in groups
+                       for package, g, _days, deps, _scale in cohorts for dep in deps
                        if (dep.deployment_id, package) not in chosen), key=lambda r: r[:3])
         for _w, dep_id, package, dep, group in rest:
             index = state.package_index(package)

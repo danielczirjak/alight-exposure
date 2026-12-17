@@ -284,19 +284,34 @@ def find(segs):
 
 # ---------- the steps after the body ----------
 
-def plan_answer(answer) -> bytes:
-    """A plan's answer, as encode() would write it, formatted directly: every field of an
-    upgrade is an id, a package name, an ecosystem or a version, all ASCII needing no escape,
-    and a plan can carry thousands of upgrades."""
-    plan = answer["plan"]
+def _plan_rows(upgrades):
+    """Upgrade fields are validated ASCII identifiers, names, ecosystems and versions."""
     rows = ",".join('{"deployment_id":"%s","ecosystem":"%s","package":"%s","version":"%s"}'
                     % (u["deployment_id"], u["ecosystem"], u["package"], u["version"])
-                    for u in plan["upgrades"])
-    return ('{"plan":{"day":%d,"slots":%d,"upgrades":[%s]}}'
-            % (plan["day"], plan["slots"], rows)).encode("ascii")
+                    for u in upgrades)
+    return rows.encode("ascii")
+
+
+def _plan_answer(state, plan, compacted):
+    """Reuse only the immutable upgrade list, never a request's day, slots or hash.
+    Recorded plans supply their own compact form and bypass the live cache.
+    """
+    upgrades = plan["upgrades"]
+    previous = state.plan_work.get("output")
+    if compacted is not None:
+        rows = _plan_rows(upgrades)
+    elif previous is not None and previous[0] is upgrades:
+        _, rows, compacted = previous
+    else:
+        rows = _plan_rows(upgrades)
+        compacted = planner.compact(upgrades)
+        state.plan_work["output"] = (upgrades, rows, compacted)
+    data = b'{"plan":{"day":%d,"slots":%d,"upgrades":[%s]}}' % (plan["day"], plan["slots"], rows)
+    return data, compacted
+
 
 def execute(state: State, caller: str, key: str, path: str, body: dict, decide, encode,  # pylint: disable=too-many-arguments
-            era=2, kept=None, text=None, compacted=None):
+            era=2, kept=None, text=None, compacted=None, known_plan=None):
     """Repeated key, stale_time, then `decide`. Returns (status, answer bytes, recorded). A
     response from this step on is remembered and appended to the log. For an era-1 row
     (replayed from a stage-1 export) `kept` is stage 1's answer: it is what is remembered and
@@ -317,7 +332,14 @@ def execute(state: State, caller: str, key: str, path: str, body: dict, decide, 
     except ApiError as err:          # refusals decide before they change anything
         status, answer = err.status, err.body()
     plan_made = path == "/plans" and status == CREATED
-    data = plan_answer(answer) if plan_made and era == 2 else encode(answer)
+    if plan_made and known_plan is not None:
+        data, answer_hash = known_plan
+        state.record(caller, key, path, body, digest, status, data, 2, [answer_hash], text)
+        return status, data, True
+    if plan_made and era == 2:
+        data, compacted = _plan_answer(state, answer["plan"], compacted)
+    else:
+        data = encode(answer)
     if era == 1:
         state.record(caller, key, path, body, digest, status, kept, 1, kept.decode("utf-8"),
                      text)
@@ -326,8 +348,7 @@ def execute(state: State, caller: str, key: str, path: str, body: dict, decide, 
         # a plan's upgrades, which replay cannot recompute.
         payload = [hashlib.sha256(data).hexdigest()]
         if plan_made:
-            payload.append(compacted if compacted is not None
-                           else planner.compact(answer["plan"]["upgrades"]))
+            payload.append(compacted)
         state.record(caller, key, path, body, digest, status, data, 2, payload, text)
     return status, data, True
 

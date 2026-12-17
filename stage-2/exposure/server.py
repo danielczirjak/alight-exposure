@@ -11,6 +11,10 @@ SMALL = 64 * 1024     # bodies up to this size go out in the same write as their
 INTERNAL = json.dumps({"error": {"code": "internal", "message": "internal error"}}).encode()
 
 
+class UnreadableBody(Exception):
+    pass
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 256
@@ -27,37 +31,54 @@ def make_handler(service: Service):
         def log_message(self, fmt, *args):  # quiet: one line per request is too much at volume
             pass
 
-        def _read_body(self) -> bytes:
-            if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
-                chunks = []
+        def _body_line(self):
+            line = self.rfile.readline(SMALL + 1)
+            if len(line) > SMALL or not line.endswith(b"\n"):
+                raise UnreadableBody
+            return line
+
+        def _blocks(self, remaining):
+            if remaining < 0:
+                raise UnreadableBody
+            while remaining:
+                block = self.rfile.read(min(remaining, 256 * 1024))
+                if not block:
+                    raise UnreadableBody
+                remaining -= len(block)
+                yield block
+
+        def _read_body(self):
+            try:
+                if "chunked" not in self.headers.get("Transfer-Encoding", "").lower():
+                    yield from self._blocks(int(self.headers.get("Content-Length") or 0))
+                    return
                 while True:
-                    size = int(self.rfile.readline().split(b";")[0].strip(), 16)
+                    size = int(self._body_line().split(b";", 1)[0].strip(), 16)
                     if size == 0:
-                        while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                        while self._body_line() not in (b"\r\n", b"\n"):
                             pass
-                        return b"".join(chunks)
-                    chunks.append(self.rfile.read(size))
-                    self.rfile.readline()
-            length = int(self.headers.get("Content-Length") or 0)
-            return self.rfile.read(length) if length > 0 else b""
+                        return
+                    yield from self._blocks(size)
+                    if self._body_line() not in (b"\r\n", b"\n"):
+                        raise UnreadableBody
+            except (ValueError, OSError) as exc:
+                raise UnreadableBody from exc
 
         def _serve(self, method):
-            try:
-                body = self._read_body()
-            except (ValueError, OSError):
-                self._send(422, json.dumps({"error": {"code": "validation_failed",
-                                                      "message": "unreadable body"}}).encode())
-                self.close_connection = True
-                return
             path, _, query = self.path.partition("?")
             headers = {k.lower(): val for k, val in self.headers.items()}
             content_type = "application/json"
             try:
-                answer = service.handle(method, path, query, headers, body)
+                answer = service.handle(method, path, query, headers, self._read_body())
                 status, data = answer[0], answer[1]
                 if len(answer) > 2:              # the dashboard's page and assets
                     content_type = answer[2]
+            except UnreadableBody:
+                self.close_connection = True
+                status, data = 422, json.dumps({"error": {"code": "validation_failed",
+                                                         "message": "unreadable body"}}).encode()
             except Exception:  # pylint: disable=broad-except
+                self.close_connection = True
                 traceback.print_exc(file=sys.stderr)
                 status, data = 500, INTERNAL
             self._send(status, data, content_type)

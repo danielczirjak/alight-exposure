@@ -5,9 +5,12 @@ token -> permission -> path ids -> body (incl. Idempotency-Key) -> repeated key 
 log row is committed before the reply. One lock serialises every request.
 """
 import gc
+import hashlib
 import json
 import os
+import tempfile
 import threading
+from concurrent.futures import Future
 from urllib.parse import parse_qs, unquote
 
 from . import dashboard, ops, transfer, validate as v
@@ -52,6 +55,9 @@ class Service:
         self.state = self._load()
         gc.freeze()     # the loaded state lives long: keep it out of the collector's scans
         self.lock = threading.Lock()
+        self.import_build = threading.Lock()
+        self.pending_imports = {}
+        self.import_replies = {}
         self.export_lock = threading.Lock()   # one export build at a time, outside self.lock
         # Only the environment selects the spec's §14 policy (for measurement); the default
         # planner is used otherwise.
@@ -70,10 +76,14 @@ class Service:
 
     # ---------- entry ----------
 
-    def handle(self, method: str, path: str, query: str, headers: dict, body: bytes):
+    def handle(self, method: str, path: str, query: str, headers: dict, body):
         """Returns (status, body bytes or None)."""
         req = Request(method, path, query, headers, body)
         seg = req.segments
+        if method == "POST" and seg == ["_test", "import"]:
+            return self.import_((body,) if isinstance(body, bytes) else body)
+        if not isinstance(body, bytes):
+            req.body = b"".join(body)
         if method == "GET" and seg == ["health"]:
             return OK, encode({"status": "ok"})
         if method == "GET" and seg and seg[0] == "dashboard":
@@ -83,7 +93,7 @@ class Service:
         route = self._route(method, seg)
         if route is None:
             return 404, encode(not_found("no such endpoint").body())
-        if route in (self.reset, self.import_, self.export):
+        if route in (self.reset, self.export):
             # These build their new state outside the lock and take it only to swap, so other
             # requests are not held behind a large import (spec §2: each keeps its own 1 s).
             try:
@@ -115,8 +125,6 @@ class Service:
         if method == "POST":
             if seg == ["_test", "reset"]:
                 return self.reset
-            if seg == ["_test", "import"]:
-                return self.import_
             found = ops.find(seg)
             if found is not None:
                 return lambda req: self.post(req, *found)
@@ -219,9 +227,46 @@ class Service:
             state.read_cache[name] = held
         return held[1]
 
-    def import_(self, req):
-        state = transfer.import_document(req.body)     # parse, check and replay: no lock
-        self._swap(state, v.canonical(state.reset_body))
+    def import_(self, blocks):
+        """Spool uploads in bounded blocks; only one private replay state at a time.
+        Equal uploads can share a result only before the build closes for publication.
+        The fingerprint covers the complete wire document, not its claimed digest.
+        """
+        with tempfile.TemporaryFile() as spool:
+            digest = hashlib.sha256()
+            for block in blocks:
+                digest.update(block)
+                spool.write(block)
+            fingerprint = digest.digest()
+            with self.lock:
+                pending = self.pending_imports.get(fingerprint)
+                if pending is None:
+                    self.pending_imports[fingerprint] = result = Future()
+            if pending is None:
+                try:
+                    result.set_result(self._restore(spool, fingerprint))
+                except ApiError as err:
+                    result.set_result((err.status, encode(err.body())))
+                except BaseException as exc:
+                    result.set_exception(exc)
+                    raise
+                return result.result()
+        return pending.result()
+
+    def _restore(self, spool, fingerprint):
+        with self.import_build:
+            replies = {}
+            try:
+                spool.seek(0)
+                state = transfer.import_document(spool.read(), self.import_replies, replies)
+            except BaseException:
+                replies.clear()
+                raise
+            finally:
+                with self.lock:
+                    del self.pending_imports[fingerprint]
+                    self.import_replies = replies if self.pending_imports else {}
+            self._swap(state, v.canonical(state.reset_body))
         return 204, None
 
     # ---------- reads ----------

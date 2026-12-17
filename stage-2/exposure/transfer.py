@@ -135,8 +135,9 @@ def assemble(parts: tuple) -> bytes:
 
 # ---------- import ----------
 
-def import_document(raw: bytes) -> State:
+def import_document(raw: bytes, previous=None, replies=None) -> State:
     doc = v.parse_json(raw)
+    del raw
     v.obj(doc, ("format", "version", "digest", "state"), where="document")
     if doc["format"] != FORMAT or not v.is_int(doc["version"]) or \
             doc["version"] not in (VERSION, STAGE1_VERSION):
@@ -150,16 +151,20 @@ def import_document(raw: bytes) -> State:
         raise invalid("document: _log must be a list")
     sections = {k: val for k, val in data.items() if k not in ("_log", "_reset")}
     claimed = v.canonical(sections)
-    if stage1:
-        texts = None
-        log_text = ",".join(v.canonical(entry) for entry in data["_log"])
-    else:
-        texts = [v.canonical(entry) for entry in data["_log"]]
-        log_text = ",".join(texts)
-    whole = "".join(('{"_log":[', log_text, '],"_reset":', v.canonical(data["_reset"]), ",",
-                     claimed[1:]))
-    if not isinstance(doc["digest"], str) or \
-            hashlib.sha256(whole.encode("utf-8")).hexdigest() != doc["digest"]:
+    texts = None if stage1 else []
+    digest = hashlib.sha256(b'{"_log":[')
+    for index, entry in enumerate(data["_log"]):
+        if index:
+            digest.update(b",")
+        text = v.canonical(entry)
+        digest.update(text.encode("utf-8"))
+        if not stage1:
+            texts.append(text)
+    digest.update(b'],"_reset":')
+    digest.update(v.canonical(data["_reset"]).encode("utf-8"))
+    digest.update(b",")
+    digest.update(claimed[1:].encode("utf-8"))
+    if not isinstance(doc["digest"], str) or digest.hexdigest() != doc["digest"]:
         raise invalid("document digest does not match its content")
     try:
         if stage1:
@@ -168,7 +173,8 @@ def import_document(raw: bytes) -> State:
             if v.canonical(stage1_sections(state)) != claimed:
                 _fail("the snapshot is not what the log leads to")
         else:
-            state = replay(data["_reset"], data["_log"], texts, verify=True)
+            state = replay(data["_reset"], data["_log"], texts, verify=True,
+                           previous=previous, replies=replies)
             if sections_text(capture(state)) != claimed[1:-1]:
                 _fail("the snapshot is not what the log leads to")
         return state
@@ -214,7 +220,7 @@ def stage1_sections(state: State) -> dict:
 
 # ---------- replay ----------
 
-def replay(reset, entries, texts=None, verify=True) -> State:
+def replay(reset, entries, texts=None, verify=True, previous=None, replies=None) -> State:
     """Rebuild the state from a reset body and log rows. With `verify`, every row must give
     its recorded status (era 1: stage 1's answer) and every plan must keep rules 3 and 4."""
     if reset is None:
@@ -223,18 +229,50 @@ def replay(reset, entries, texts=None, verify=True) -> State:
         return State()
     ops.validate_reset(reset)
     state = State.from_reset(reset)
+    last_era = 1
+    plans = _PlanCheck()
     for index, entry in enumerate(entries):
-        _replay_one(state, entry, None if texts is None else texts[index], verify)
+        if verify:
+            if not isinstance(entry, list) or len(entry) != 7:
+                _fail("a log entry is not [caller, key, path, body, status, era, payload]")
+            era = entry[5]
+            if not v.is_int(era) or era not in (1, 2) or era < last_era:
+                _fail("invalid or out-of-order log era")
+            last_era = era
+        _replay_one(state, entry, None if texts is None else texts[index], verify,
+                    plans, previous, replies)
+    state.plan_work.pop("output", None)
     return state
 
 
 def _fail(message):
-    raise invalid(f"document: {message}")
+    raise ValueError(message)
 
 
-def _replay_one(state: State, entry, text, verify: bool):
-    if not isinstance(entry, list) or len(entry) != 7:
-        _fail("a log entry is not [caller, key, path, body, status, era, payload]")
+class _PlanCheck:
+    """One verified plan within a single replay. Legality depends on eligibility,
+    installed version keys, releases, yanks and advisories, not scan timestamps.
+    Scans replace parsed dictionaries; package counters only increase.
+    """
+    def __init__(self):
+        self.key = None
+        self.upgrades = None
+
+    def verify(self, state, day, slots, rows):
+        eligible = tuple((name, dep.parsed) for name, dep in state.deployments.items()
+                         if dep.in_window(day) and not state.is_frozen(name, day))
+        key = (slots, eligible, state.pkg_version.copy(), rows)
+        if self.key != key:
+            check_plan(state, day, slots, rows)
+            self.key = key
+            self.upgrades = planner.expand(rows)
+        return self.upgrades
+
+
+def _replay_one(state: State, entry, text, verify: bool, plans, previous, replies):
+    """An exact canonical plan row fixes the answer bytes, not its legality.
+    Revalidate against this history even on a hit from the previous queued import.
+    """
     caller, key, path, body, status, era, payload = entry
     if verify:
         callers = {"feed", "scanner", "ops"} | {team_caller(t) for t in state.teams}
@@ -242,8 +280,7 @@ def _replay_one(state: State, entry, text, verify: bool):
             _fail(f"unknown caller {caller!r}")
         if not isinstance(key, str) or not 1 <= len(key) <= 200:
             _fail("bad idempotency key")
-        if not isinstance(path, str) or not path.startswith("/") or not v.is_int(status) \
-                or era not in (1, 2) or isinstance(era, bool):
+        if not isinstance(path, str) or not path.startswith("/") or not v.is_int(status):
             _fail("bad log entry")
         if era == 1 and not isinstance(payload, str):
             _fail("an era-1 row keeps its answer")
@@ -256,6 +293,8 @@ def _replay_one(state: State, entry, text, verify: bool):
     operation, _roles = route
     if era == 1 and (operation not in STAGE1_OPERATIONS or _names_ecosystem(entry[3])):
         _fail(f"{path} with key {key!r} is not a request stage 1 accepts")
+    plan_row = era == 2 and path == "/plans" and status == ops.CREATED
+    known = previous.get(text) if plan_row and previous and text is not None else None
 
     def recorded_plan(plan_state, day, slots):
         if era == 1:
@@ -269,15 +308,15 @@ def _replay_one(state: State, entry, text, verify: bool):
                 not isinstance(payload[1], list):
             _fail("a plan row keeps its upgrades")
         if verify:
-            check_plan(plan_state, day, slots, payload[1])
+            return plans.verify(plan_state, day, slots, payload[1])
         return planner.expand(payload[1])
 
     body, decide = operation(state, caller, segs, lambda: entry[3], recorded_plan)
     kept = payload.encode("utf-8") if era == 1 else None
-    compacted = payload[1] if era == 2 and isinstance(payload, list) and len(payload) == 2 \
+    compacted = payload[1] if not verify and era == 2 and isinstance(payload, list) and len(payload) == 2 \
         else None
     got_status, data, recorded = ops.execute(state, caller, key, path, body, decide, encode,
-                                             era, kept, text, compacted)
+                                             era, kept, text, compacted, known)
     if not verify:
         return
     if not recorded or got_status != status:
@@ -286,9 +325,12 @@ def _replay_one(state: State, entry, text, verify: bool):
         if encode(without_ecosystem(json.loads(data))) != kept:
             _fail(f"{path} with key {key!r} does not give its recorded stage-1 answer")
         return
-    plan_row = path == "/plans" and status == ops.CREATED
-    if not isinstance(payload, list) or len(payload) != (2 if plan_row else 1) \
-            or payload[0] != hashlib.sha256(data).hexdigest():
+    if plan_row:
+        if state.plan_texts[-1] != v.canonical([body["day"], payload[0]]):
+            _fail("a plan row does not give its recorded answer")
+        if replies is not None and text is not None:
+            replies[text] = (data, payload[0])
+    elif not isinstance(payload, list) or len(payload) != 1 or payload[0] != hashlib.sha256(data).hexdigest():
         _fail(f"{path} with key {key!r} does not give its recorded answer")
 
 

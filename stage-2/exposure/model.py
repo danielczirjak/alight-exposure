@@ -173,6 +173,7 @@ class State:
         self.dep_version = {}
         self.pkg_version = {}
         self.plan_cache = {}
+        self.plan_work = {}
         self.read_cache = {}        # name -> (log length, bytes): export and summary
         self.reset_body = None      # the accepted reset body
         self.reset_text = None      # its canonical JSON, made once for the export
@@ -207,9 +208,12 @@ class State:
         bisect.insort(self.deployment_order, dep.deployment_id)
 
     def _bump_package(self, package):
+        self.plan_work.clear()
         self.pkg_version[package] = self.pkg_version.get(package, 0) + 1
 
     def _bump_deployment(self, dep_id: str):
+        self.plan_work.clear()
+        self.plan_cache.pop(dep_id, None)
         self.dep_version[dep_id] = self.dep_version.get(dep_id, 0) + 1
 
     def set_exposure(self, dep_id: str, adv_id: str, exposure: Exposure):
@@ -226,7 +230,8 @@ class State:
         self.remembered[(caller, key)] = (path, digest, status, data)
         if path == "/plans" and status == 201:
             self.plans[body["day"]] = (caller, key)
-            self.plan_texts.append(canonical([body["day"], hashlib.sha256(data).hexdigest()]))
+            answer_hash = payload[0] if era == 2 else hashlib.sha256(data).hexdigest()
+            self.plan_texts.append(canonical([body["day"], answer_hash]))
         if text is None:
             text = canonical([caller, key, path, body, status, era, payload])
         self.log.append(text)
@@ -385,7 +390,7 @@ class PackageIndex:
       advisory; `holds(adv, i)` and `inside(version)` answer from the spans;
     - `clean`: the allowed releases outside every advisory, oldest first.
     """
-    __slots__ = ("version", "releases", "spans", "clean", "planning", "_inside")
+    __slots__ = ("version", "releases", "spans", "clean", "_inside")
 
     def __init__(self, state: "State", package, version: int):
         self.version = version
@@ -420,7 +425,6 @@ class PackageIndex:
             if holding == 0:
                 clean.append(releases[position])
         self.clean = clean      # allowed releases outside every advisory, oldest first
-        self.planning = {}      # the planner's per-(running version, open advisories) results
         self._inside = {}
 
     def holds(self, adv_id: str, position: int) -> bool:
