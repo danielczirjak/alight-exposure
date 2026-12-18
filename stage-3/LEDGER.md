@@ -14,6 +14,7 @@ e3859d4 (area 5): reviewer accepted D18–D23, D25, D43–D45 (two-client exampl
 1966971 (D3 fix 61ed8e4): reviewer cleared D3 locally (50 past summaries after a write 0.002 s, empty filtered past reads 0.003 s, 500-row past pages 0.356 s; kept summaries never change, audit of 70 days on two seeds). Container timing is part of the final isolated run.
 9f2092b: reviewer cleared D24/D46 (deepjoint3.py 27/27, 300 deep deployments planned in 0.023 s default / 0.311 s starting; world_3 seeds 701–703 audited in both modes).
 128782b (fail-first pruning): reviewer accepted; D24/D46 stay verified, default no-solution search 0.001 s up to 20 clients; world_3 seeds 801–803 audited in both modes, default 33–63% lower loss.
+Verifier seat could not be started today (Band provider_state_mismatch, per the owner) and did no work in this run; its duties pass to the reviewer (checks) and the auditor (final isolated harness). D47 verified on reviewer evidence: world_3 seeds 501–505, 701–703 and 801–803 over standard, shared and staggered profiles, world_3.audit passing in both modes on every run, default loss 33–66% below starting on every seed.
 
 | # | Source | Requirement | Owner | State |
 |---|---|---|---|---|
@@ -63,4 +64,4 @@ e3859d4 (area 5): reviewer accepted D18–D23, D25, D43–D45 (two-client exampl
 | D44 | A starting policy; §14 | Reference only: rank eligible exposures by descending plan-day weight, then deployment and advisory IDs, with inherited windows, freezes, yanks, slot sharing and ecosystem order. | B | verified |
 | D45 | A starting policy | Reference walk adds only rule-3-legal individual upgrades to the oldest closing legal released version; use release spelling, pass over infeasible exposures, and walk again after progress. | B | verified |
 | D46 | A starting policy | After a walk adds nothing, take the first ranked exposure closable by a legal joint set on its deployment. Add a set with the fewest upgrades, walk again and stop when no such set exists. | B | verified |
-| D47 | §§11,14 | Distinguish loss quality from mandatory plan legality; evaluate the default against the reference by post-plan daily weights, without requiring identical choices. | V | open |
+| D47 | §§11,14 | Distinguish loss quality from mandatory plan legality; evaluate the default against the reference by post-plan daily weights, without requiring identical choices. | V | verified |
