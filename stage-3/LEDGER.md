@@ -11,12 +11,13 @@ Work order: B copies the frozen Stage 2 product and implements WI-1 (requirement
 Second run (lead, builder, verifier, reviewer, auditor), clock 07:13–08:28 UTC. 59d2468 (areas 1–3): reviewer accepted D5–D17 and D26–D36 (141/141 probes, world_3 seed 301 audited on all 90 days, kill/restart byte-identical). D3 rejected: 50 /summary?as_of in flight after a write up to 1.093 s locally (summary_as_of walks every interval; cache emptied by any write).
 2f0f7aa (area 4): reviewer accepted D37–D42 (28 upgrade checks: stage-1 history from day 0, stage-2 floor, era replays byte for byte, 13 resealed forgeries refused, restart byte-identical).
 e3859d4 (area 5): reviewer accepted D18–D23, D25, D43–D45 (two-client example at 2/3/1000 slots, 7 forged illegal plans refused, world_3 seeds 501–505 over three profiles audited, default 43–66% lower loss). Rejected D24/D46: joint_set gives up after 50,000 breadth-first sets, so 5 clients × 30 releases leaves an exposure closable but unplanned (plan []).
+1966971 (D3 fix 61ed8e4): reviewer cleared D3 locally (50 past summaries after a write 0.002 s, empty filtered past reads 0.003 s, 500-row past pages 0.356 s; kept summaries never change, audit of 70 days on two seeds). Container timing is part of the final isolated run.
 
 | # | Source | Requirement | Owner | State |
 |---|---|---|---|---|
 | D1 | Introduction; §§1–14 | Keep Stage 1 and Stage 2 behavior except for the changes below, including all four ecosystems and their version ordering, token scopes, exact errors, yanks, freezes, dashboard and existing endpoints. | B | open |
 | D2 | §2 | Supply Dockerfile and RUN.md, accept mapped PORT, run without egress and become healthy within 60 s. | B | open |
-| D3 | §2 | Respect 2 vCPU, 3 GiB, up to 50 in flight, 1 s per request except 10 s for reset/import, at up to 20 teams, 300 deployments, 100 packages, 3,000 releases, 600 advisories, 30 packages per deployment and 180 days, including new reads and plans. | V | rejected |
+| D3 | §2 | Respect 2 vCPU, 3 GiB, up to 50 in flight, 1 s per request except 10 s for reset/import, at up to 20 teams, 300 deployments, 100 packages, 3,000 releases, 600 advisories, 30 packages per deployment and 180 days, including new reads and plans. | V | verified |
 | D4 | §§2–5,12 | All acknowledged state and exact keyed successes/refusals survive ordinary and abrupt restart. Current credentials and caller permissions, key scope, body/path conflicts, check order and stale-time behavior still apply. | V | open |
 | D5 | Requirements | Feed release creation accepts optional `requires` with zero through ten entries. Omitted means none. | B | verified |
 | D6 | Requirements; §§3–4 | Each entry has exactly `package` and `range`, naming a valid package in the release ecosystem; reject malformed lists/entries, extra or missing fields, wrong types and excess length with 422 validation_failed. | B | verified |
