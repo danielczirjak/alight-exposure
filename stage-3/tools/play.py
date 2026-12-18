@@ -1,4 +1,4 @@
-"""Play world_2 sample quarters against the service in-process (no HTTP), for planner work.
+"""Play world_3 sample quarters against the service in-process (no HTTP), for planner work.
 
     <harness venv python> tools/play.py --seeds 1,2,3,4,5 --policies starting,default
 
@@ -22,7 +22,7 @@ WORLD_DIR = os.environ.get("WORLD_DIR", os.path.join(
 sys.path.insert(0, os.path.abspath(WORLD_DIR))
 
 import held  # noqa: E402
-import world_2 as world  # noqa: E402  (stage 2: ecosystems, slots, yanks, freezes)
+import world_3 as world  # noqa: E402  (stage 3: requirements, via, reads of the past)
 from exposure.api import Service  # noqa: E402
 from exposure.planner import DEFAULT_POLICY  # noqa: E402
 
@@ -65,16 +65,24 @@ class Local:
         pass
 
 
-def play(seed: int, policy: str, sizes: dict) -> dict:
+def play(seed: int, policy: str, sizes: dict, roundtrip=False) -> dict:
     with tempfile.TemporaryDirectory() as d:
         service = Local(policy, d)
-        played = world.World(world.make_quarter(seed, **sizes), service, 2)
+        played = world.World(world.make_quarter(seed, **sizes), service, 3)
         started = time.monotonic()
         result = played.play()
         world.audit(played)
-        return {"loss": result.loss, "seconds": round(time.monotonic() - started, 1),
-                "slowest_plan": round(service.slowest_plan, 3),
-                "slowest": round(service.slowest, 3)}
+        out = {"loss": result.loss, "seconds": round(time.monotonic() - started, 1),
+               "slowest_plan": round(service.slowest_plan, 3),
+               "slowest": round(service.slowest, 3)}
+        if roundtrip:       # the export must import again (every plan re-checked)
+            status, data = service.service.handle("GET", "/_test/export", "", {}, b"")
+            other = Service(os.path.join(d, "again.db"))
+            begun = time.monotonic()
+            status, answer = other.handle("POST", "/_test/import", "", {}, data)
+            assert status == 204, answer
+            out["import"] = round(time.monotonic() - begun, 2)
+        return out
 
 
 def main():
@@ -82,23 +90,26 @@ def main():
     ap.add_argument("--seeds", default="1,2,3,4,5")
     ap.add_argument("--policies", default="starting,default")
     ap.add_argument("--largest", action="store_true", help="largest quarter of spec §2")
+    ap.add_argument("--profile", default="standard", choices=world.PROFILES)
+    ap.add_argument("--roundtrip", action="store_true", help="export and import each quarter")
     a = ap.parse_args()
-    sizes = {}
+    sizes = {"profile": a.profile}
     if a.largest:
-        big = world.largest()
+        big = world.largest(a.profile)
         sizes = {"deployments": big["deployments"], "teams": big["teams"],
                  "packages": big["packages"], "advisories": big["advisories"],
-                 "days": big["days"]}
+                 "days": big["days"], "profile": a.profile}
     policies = a.policies.split(",")
     totals = {p: [] for p in policies}
     for seed in map(int, a.seeds.split(",")):
-        row = {p: play(seed, p, sizes) for p in policies}
+        row = {p: play(seed, p, sizes, a.roundtrip) for p in policies}
         base = row[policies[0]]["loss"]
         for p in policies:
             totals[p].append(held.quarter_score(row[p]["loss"], base))
         print(f"seed {seed}: " + "  ".join(
             f"{p} loss={row[p]['loss']} score={held.quarter_score(row[p]['loss'], base)} "
             f"plan_max={row[p]['slowest_plan']}s any_max={row[p]['slowest']}s "
+            f"import={row[p].get('import')}s "
             f"({row[p]['seconds']}s)" for p in policies), flush=True)
     for p in policies:
         print(f"{p}: mean score {sum(totals[p]) / len(totals[p]):.1f} vs {policies[0]}")

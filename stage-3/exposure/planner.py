@@ -22,7 +22,9 @@ import bisect
 import heapq
 from itertools import accumulate
 
+from . import joint
 from .model import State, fix_by_delta
+from .versions import order_key
 
 
 def _weight(crit, adv, fix_by, day):
@@ -480,6 +482,146 @@ def expand(rows: list) -> list:
     return upgrades
 
 
-POLICIES = {"starting": starting_policy, "shared": shared_policy}
-REFERENCES = {"starting": starting_reference}
+# ---------- stage 3: requirements (stage-3 "Plans" and "A starting policy") ----------
+
+class _Plan:
+    """A plan being built: its upgrades, each deployment's moves, the shared versions and the
+    slots taken."""
+    __slots__ = ("chosen", "moves", "in_plan", "used")
+
+    def __init__(self):
+        self.chosen = {}        # (deployment id, package) -> version key
+        self.moves = {}         # deployment id -> {package: version key}
+        self.in_plan = {}       # non-plain package -> versions some upgrade moves to
+        self.used = 0
+
+    def cost(self, package, version) -> int:
+        return 0 if package[0] != "plain" and version in self.in_plan.get(package, ()) else 1
+
+    def add(self, dep_id, package, version):
+        self.used += self.cost(package, version)
+        self.chosen[(dep_id, package)] = version
+        self.moves.setdefault(dep_id, {})[package] = version
+        if package[0] != "plain":
+            self.in_plan.setdefault(package, set()).add(version)
+
+    def add_set(self, dep_id, found: dict):
+        for package in sorted(found):
+            self.add(dep_id, package, found[package])
+
+
+def _ranked(state: State, day: int) -> list:
+    """Every open exposure of an eligible deployment that some allowed release closes, as
+    ((-weight, deployment id, advisory id), deployment, advisory), in that order (§14)."""
+    advisories = state.advisories
+    ranked = []
+    for dep_id, exposures in state.exposures.items():
+        dep = state.deployments[dep_id]
+        if not exposures or not _eligible(state, dep, day):
+            continue
+        for adv_id, exposure in exposures.items():
+            adv = advisories[adv_id]
+            if state.closing_version(adv, dep.parsed[adv.key]) is None:
+                continue
+            weight = _weight(dep.criticality, adv, exposure.fix_by, day)
+            ranked.append(((-weight, dep_id, adv_id), dep, adv))
+    ranked.sort(key=lambda item: item[0])
+    return ranked
+
+
+def _closing_set(state: State, plan: _Plan, slots: int, dep, adv):
+    """The smallest set of upgrades of `dep` that rule 3 lets join `plan` within `slots` and
+    that closes `adv`'s exposure, or None."""
+    package = adv.key
+    targets = list(_closers(state.package_index(package), adv.advisory_id, dep.parsed[package]))
+    return joint.joint_set(state, dep, plan.moves.get(dep.deployment_id, {}), package, targets,
+                           slots - plan.used, plan.in_plan)
+
+
+def starting_policy3(state: State, day: int, slots: int) -> list:
+    """The stage-3 starting policy as worded: walk the ranked list adding, for each exposure
+    whose (deployment, package) has no upgrade yet, the oldest closing release that fits the
+    slots and that rule 3 allows; walk again while a walk adds something. When a walk adds
+    nothing, add the smallest rule-3 set that closes the first exposure that one closes, and
+    walk again; stop when there is none."""
+    ranked = _ranked(state, day)
+    plan = _Plan()
+    while True:
+        added = False
+        for _key, dep, adv in ranked:
+            dep_id, package = dep.deployment_id, adv.key
+            if (dep_id, package) in plan.chosen:
+                continue
+            moved = plan.moves.get(dep_id, {})
+            index = state.package_index(package)
+            for version in _closers(index, adv.advisory_id, dep.parsed[package]):
+                if plan.used + plan.cost(package, version) > slots:
+                    continue
+                trial = dict(moved)
+                trial[package] = version
+                if joint.broken(state, dep.parsed, trial) is None:
+                    plan.add(dep_id, package, version)
+                    added = True
+                    break
+        if added:
+            continue
+        for _key, dep, adv in ranked:
+            if (dep.deployment_id, adv.key) in plan.chosen:
+                continue
+            found = _closing_set(state, plan, slots, dep, adv)
+            if found:
+                plan.add_set(dep.deployment_id, found)
+                break
+        else:
+            break
+    return _listed(state, plan.chosen)
+
+
+def _fill(state: State, day: int, slots: int, plan: _Plan):
+    """Rule 4: while slots remain, add the smallest rule-3 set closing the best exposure one
+    closes, until no set closes any (each pass in rank order)."""
+    ranked = None
+    while plan.used < slots:
+        if ranked is None:
+            ranked = _ranked(state, day)
+        progress = False
+        for _key, dep, adv in ranked:
+            if plan.used >= slots:
+                break
+            if (dep.deployment_id, adv.key) in plan.chosen:
+                continue
+            found = _closing_set(state, plan, slots, dep, adv)
+            if found:
+                plan.add_set(dep.deployment_id, found)
+                progress = True
+        if not progress:
+            break
+
+
+def shared_policy3(state: State, day: int, slots: int) -> list:
+    """The default planner: the stage-2 choice of shared slots by the weight they remove,
+    keeping on each deployment only the moves that rule 3 allows together (in package order),
+    then rule 4 by the smallest closing sets."""
+    plan = _Plan()
+    by_dep = {}
+    for upgrade in shared_policy(state, day, slots):
+        package = (upgrade["ecosystem"], upgrade["package"])
+        version = order_key(package[0], upgrade["version"])
+        by_dep.setdefault(upgrade["deployment_id"], []).append((package, version))
+    for dep_id, moves in by_dep.items():
+        dep = state.deployments[dep_id]
+        accepted = {}
+        for package, version in moves:
+            trial = dict(accepted)
+            trial[package] = version
+            if joint.broken(state, dep.parsed, trial) is None:
+                accepted = trial
+        for package, version in accepted.items():
+            plan.add(dep_id, package, version)
+    _fill(state, day, slots, plan)
+    return _listed(state, plan.chosen)
+
+
+POLICIES = {"starting": starting_policy3, "shared": shared_policy3}
+REFERENCES = {}
 DEFAULT_POLICY = "shared"

@@ -28,7 +28,7 @@ field anywhere, so its versions are plain versions.
 import hashlib
 import json
 
-from . import ops, planner, validate as v
+from . import joint, ops, planner, validate as v
 from .errors import ApiError, invalid
 from .model import State, team_caller
 from .versions import ECOSYSTEMS, order_key
@@ -288,12 +288,12 @@ class _PlanCheck:
         self.key = None
         self.upgrades = None
 
-    def verify(self, state, day, slots, rows):
+    def verify(self, state, day, slots, rows, era=2):
         eligible = tuple((name, dep.parsed) for name, dep in state.deployments.items()
                          if dep.in_window(day) and not state.is_frozen(name, day))
-        key = (slots, eligible, state.pkg_version.copy(), rows)
+        key = (era, slots, eligible, state.pkg_version.copy(), rows)
         if self.key != key:
-            check_plan(state, day, slots, rows)
+            check_plan(state, day, slots, rows, stage3=era == 3)
             self.key = key
             self.upgrades = planner.expand(rows)
         return self.upgrades
@@ -341,7 +341,7 @@ def _replay_one(state: State, entry, text, verify: bool, plans, previous, replie
                 not isinstance(payload[1], list):
             _fail("a plan row keeps its upgrades")
         if verify:
-            return plans.verify(plan_state, day, slots, payload[1])
+            return plans.verify(plan_state, day, slots, payload[1], era)
         return planner.expand(payload[1])
 
     body, decide = operation(state, caller, segs, lambda: entry[3], recorded_plan)
@@ -384,7 +384,7 @@ def _names_ecosystem(body) -> bool:
         isinstance(item, dict) and "ecosystem" in item for item in packages)
 
 
-def check_plan(state: State, day: int, slots: int, rows) -> None:
+def check_plan(state: State, day: int, slots: int, rows, stage3=False) -> None:
     """Rules 3 and 4 (stage-2 "Plans") for a recorded plan in compact form, in the state of
     its day. The rows must be this service's own form (sorted, no repeats), each release is
     checked once and each deployment's windows and freezes once."""
@@ -427,6 +427,9 @@ def check_plan(state: State, day: int, slots: int, rows) -> None:
         used += len(deps) if ecosystem == "plain" else 1
     if used > slots:
         _fail("a plan's upgrades take more than its slots")
+    if stage3:
+        _check_requirements(state, day, slots, rows, groups, used)
+        return
     if used < slots:
         # Rule 4, from the planner's per-group cache: one lookup per (deployment, package).
         for dep_id, exposures in state.exposures.items():
@@ -439,3 +442,41 @@ def check_plan(state: State, day: int, slots: int, rows) -> None:
                         planner._group(state, dep, package, ids, entries).closable:  # pylint: disable=protected-access
                     _fail("a plan leaves a slot empty while an upgrade would close an exposure")
 
+
+
+def _check_requirements(state: State, day: int, slots: int, rows, groups, used) -> None:
+    """Stage-3 rules 3 and 4 for a recorded plan: each deployment's upgrades together leave
+    every requirement on or of an upgraded package holding, and while slots remain no rule-3
+    set of upgrades of one deployment would close an open exposure (`joint.joint_set`)."""
+    moves, in_plan = {}, {}
+    for ecosystem, name, text, deps in rows:
+        package = (ecosystem, name)
+        target = order_key(ecosystem, text)
+        if ecosystem != "plain":
+            in_plan.setdefault(package, set()).add(target)
+        for dep_id in deps:
+            moves.setdefault(dep_id, {})[package] = target
+    for dep_id, moved in moves.items():
+        if joint.broken(state, state.deployments[dep_id].parsed, moved) is not None:
+            _fail("a plan's upgrades of a deployment break a requirement")
+    if used >= slots:
+        return
+    plan = planner._Plan()  # pylint: disable=protected-access
+    plan.moves, plan.in_plan, plan.used = moves, in_plan, used
+    tried = set()
+    for dep_id, exposures in state.exposures.items():
+        dep = state.deployments[dep_id]
+        if not exposures or not dep.in_window(day) or state.is_frozen(dep_id, day):
+            continue
+        for adv_id in exposures:
+            adv = state.advisories[adv_id]
+            if (dep_id, adv.key) in groups:
+                continue
+            index = state.package_index(adv.key)
+            running = dep.parsed[adv.key]
+            closes = tuple(planner._closers(index, adv_id, running))  # pylint: disable=protected-access
+            if not closes or (dep_id, adv.key, closes) in tried:
+                continue
+            tried.add((dep_id, adv.key, closes))
+            if planner._closing_set(state, plan, slots, dep, adv):  # pylint: disable=protected-access
+                _fail("a plan leaves a slot empty while a set of upgrades would close an exposure")
