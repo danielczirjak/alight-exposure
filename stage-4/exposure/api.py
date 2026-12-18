@@ -369,10 +369,12 @@ def page_exposures(state: State, dep_ids, after, limit, ecosystem=None, day=None
     start = 0 if after is None else bisect.bisect_left(dep_ids, after[0])
     out = []
     has_more = False
+    affected = None if cut is None else state.known_affected(day, cut)
     for dep_id in dep_ids[start:]:
         view = None
         if cut is not None:
-            exposures, view = state.known_open(state.deployments[dep_id], day, cut, ecosystem)
+            exposures, view = state.known_open(state.deployments[dep_id], day, cut, ecosystem,
+                                               affected)
         else:
             exposures = state.exposures.get(dep_id) if day is None else \
                 state.open_as_of(dep_id, day, ecosystem)

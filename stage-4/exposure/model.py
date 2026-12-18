@@ -12,6 +12,7 @@ replay and carry only what replay cannot recompute (a plan's upgrades).
 """
 import bisect
 import contextlib
+import json
 import hashlib
 
 from .validate import canonical
@@ -327,6 +328,8 @@ class State:
         self.raise_seqs = []        # ... and the acceptance order of the request that did
         self.scan_floor = 0         # no scan before this day (the highest of a stage-3 import)
         self.known_cache = {}       # (as_of, cut) -> summary bytes (a known view never changes)
+        self.late_scans = []        # (seq, day, deployment id) of scans dated before the highest day
+        self.flag_seqs = []         # (seq, advisory id) of every exploit flag
 
     # ---------- setup ----------
 
@@ -633,11 +636,19 @@ class State:
         at = bisect.bisect_right(self.raise_days, known)
         return self.raise_seqs[at] if at < len(self.raise_days) else None
 
-    def known_open(self, dep: Deployment, day: int, cut: int, ecosystem=None):
+    def known_affected(self, day: int, cut: int) -> set:
+        """The deployments that read differently at the end of `day` as known before request
+        `cut`: those with a scan dated `day` or earlier accepted from `cut` on (such a scan
+        was dated before the highest day when it came, so it is in late_scans)."""
+        at = bisect.bisect_left(self.late_scans, (cut,))
+        return {dep_id for _seq, dated, dep_id in self.late_scans[at:] if dated <= day}
+
+    def known_open(self, dep: Deployment, day: int, cut: int, ecosystem=None, affected=None):
         """({advisory id: Exposure} open at the end of `day`, view) as known before request
-        `cut`: only a deployment with a scan of `day` or earlier accepted from `cut` on reads
-        differently from now."""
-        if not any(s[1] >= cut and s[0] <= day for s in dep.scans):
+        `cut`: only an affected deployment (see known_affected) is re-derived."""
+        if affected is None:
+            affected = self.known_affected(day, cut)
+        if dep.deployment_id not in affected:
             _c, _w, packages, parsed, _s = dep.as_of(day)
             return self.open_as_of(dep.deployment_id, day, ecosystem), (packages, parsed, cut)
         scans = [s for s in dep.scans if s[1] < cut]
@@ -656,27 +667,49 @@ class State:
                         found[adv_id] = exposure
         return found, (packages, parsed, cut)
 
+    def _tally(self, totals, sign, dep_id, crit, found, day, cut):
+        """Add (sign 1) or take away (-1) these open exposures' part of a summary."""
+        for exposure in found:
+            adv = exposure.adv
+            flagged = adv.exploited_day is not None and adv.exploited_day <= day and \
+                (cut is None or adv.exploited_seq < cut)
+            weight, late = self.weigh(dep_id, crit, adv, exposure, day, flagged)
+            totals[0] += sign
+            totals[1] += sign * late
+            totals[2] += sign * flagged
+            totals[3] += sign * weight
+
     def known_summary(self, day: int, cut: int, encode) -> bytes:
+        """The summary of `day` < highest_day as known before request `cut`: the summary of
+        the day as known now, with what differs taken back: the affected deployments, and
+        exposures of advisories flagged from `cut` on."""
         held = self.known_cache.get((day, cut))
         if held is None:
-            count = overdue = exploited = risk = 0
-            for dep_id in self.deployment_order:
+            now = json.loads(self.past_summary(day, encode))
+            totals = [now["open_exposures"], now["overdue"], now["exploited_open"], now["risk"]]
+            affected = self.known_affected(day, cut)
+            for dep_id in sorted(affected):
                 dep = self.deployments[dep_id]
-                found, _view = self.known_open(dep, day, cut)
-                if not found:
-                    continue
                 crit = dep.as_of(day)[0]
-                for exposure in found.values():
-                    adv = exposure.adv
-                    flagged = adv.exploited_day is not None and adv.exploited_seq < cut and \
-                        adv.exploited_day <= day
-                    exploited += flagged
-                    weight, late = self.weigh(dep_id, crit, adv, exposure, day, flagged)
-                    overdue += late
-                    count += 1
-                    risk += weight
-            held = encode({"day": day, "open_exposures": count, "overdue": overdue,
-                           "exploited_open": exploited, "risk": risk})
+                self._tally(totals, -1, dep_id, crit, self.open_as_of(dep_id, day).values(),
+                            day, None)
+                found, _view = self.known_open(dep, day, cut, affected=affected)
+                self._tally(totals, 1, dep_id, crit, found.values(), day, cut)
+            at = bisect.bisect_left(self.flag_seqs, (cut,))
+            for _seq, adv_id in self.flag_seqs[at:]:
+                adv = self.advisories[adv_id]
+                if adv.exploited_day > day:
+                    continue
+                for dep_id in sorted(self.deps_ever.get(adv.key, ())):
+                    if dep_id in affected:
+                        continue
+                    exposure = self.open_as_of(dep_id, day).get(adv_id)
+                    if exposure is not None:
+                        crit = self.deployments[dep_id].as_of(day)[0]
+                        self._tally(totals, -1, dep_id, crit, [exposure], day, None)
+                        self._tally(totals, 1, dep_id, crit, [exposure], day, cut)
+            held = encode({"day": day, "open_exposures": totals[0], "overdue": totals[1],
+                           "exploited_open": totals[2], "risk": totals[3]})
             self.known_cache[(day, cut)] = held
         return held
 
@@ -797,6 +830,7 @@ class State:
         """`day` is the day it has been exploited from (stage 4: `since`, maybe in the past)."""
         adv.exploited_day = day
         adv.exploited_seq = self.seq()
+        self.flag_seqs.append((adv.exploited_seq, adv.advisory_id))
         self._bump_package(adv.key)
         for dep_id in self.deps_ever.get(adv.key, ()):
             self._bump_deployment(dep_id)
@@ -829,6 +863,8 @@ class State:
         (stage-4 "Late scans"); exposures follow rule 2 by moment. An exposure that keeps
         holding stays open, with `version` showing the new text."""
         seq = self.seq()
+        if day < self.highest_day:
+            self.late_scans.append((seq, day, dep.deployment_id))
         parsed = {key: order_key(key[0], text) for key, text in packages.items()}
         entry = (day, seq, dict(packages), parsed)
         at = bisect.bisect_right(dep.scans, (day, seq + 1))
