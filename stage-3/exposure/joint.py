@@ -46,6 +46,29 @@ def broken(state, parsed: dict, moved: dict):
     return None
 
 
+def all_broken(state, parsed: dict, moved: dict) -> list:
+    """Every requirement on or of a package in `moved` that does not hold once the deployment
+    running `parsed` takes those moves, as (requiring package, required package, low, high)."""
+    after = dict(parsed)
+    after.update(moved)
+    requires = state.requires
+    found = []
+    for package, version in after.items():
+        wanted = requires.get((package, version))
+        if not wanted:
+            continue
+        own = package in moved
+        ecosystem = package[0]
+        for name, low, high in wanted:
+            target = (ecosystem, name)
+            if own or target in moved:
+                there = after.get(target)
+                if there is None or (low is not None and there < low) or \
+                        (high is not None and not there < high):
+                    found.append((package, target, low, high))
+    return found
+
+
 def newer_releases(state, package, running) -> list:
     """The releases a plan may move `package` to from `running`: newer, not yanked."""
     releases = state.package_index(package).releases
@@ -98,19 +121,27 @@ def joint_set(state, dep, moved: dict, package, targets, room: int, in_plan: dic
             return None, ()                     # adding more never costs less
         together = dict(moved)
         together.update(chosen)
-        problem = broken(state, parsed, together)
-        if problem is None:
+        problems = all_broken(state, parsed, together)
+        if not problems:
             return chosen, ()
-        holder, required, low, high = problem
-        following = []
-        if required not in chosen:
-            for version in newer(required):
-                if (low is None or version >= low) and (high is None or version < high):
-                    following.append(items + ((required, version),))
-        if holder not in chosen:
-            for version in newer(holder):
-                following.append(items + ((holder, version),))
-        return None, following
+        # Every solution containing this set mends every broken requirement, each by one of
+        # its own moves: one left without a move ends the set, and branching on the one with
+        # the fewest moves keeps the search complete and small (fail first).
+        best = None
+        for holder, required, low, high in problems:
+            following = []
+            if required not in chosen:
+                for version in newer(required):
+                    if (low is None or version >= low) and (high is None or version < high):
+                        following.append(items + ((required, version),))
+            if holder not in chosen:
+                for version in newer(holder):
+                    following.append(items + ((holder, version),))
+            if not following:
+                return None, ()
+            if best is None or len(following) < len(best):
+                best = following
+        return None, best
 
     starts = [((package, version),) for version in _alike(state, package, targets, in_plan)]
     seen = set()

@@ -100,5 +100,30 @@ def main():
             print(f"{label} [{policy}]: {spent:.3f}s, {deps} deployment(s) moved, {shown}")
 
 
-if __name__ == "__main__":
+
+
+def no_set_distinct(n, versions=30):
+    """The reviewer's deepjoint4 shape: libz + n clients x `versions` releases, each also
+    requiring y below its own bound, plus a client z (scanned last) that never accepts libz
+    2.0.0: no closing set exists, and the answer must come fast."""
+    rows = [("libz", "1.0.0", []), ("libz", "2.0.0", []), ("y", "1.0.0", [])]
+    for c in range(n):
+        rows.append((f"c{c}", "1.0.0", [("libz", None, "2.0.0")]))
+        rows += [(f"c{c}", f"1.{k}.0", [("libz", "2.0.0", None), ("y", None, f"{10 + k}.0.0")])
+                 for k in range(1, versions + 1)]
+    rows.append(("z", "1.0.0", [("libz", None, "2.0.0")]))
+    rows += [("z", f"1.{k}.0", [("libz", None, "2.0.0")]) for k in range(1, versions + 1)]
+    runs = {"libz": "1.0.0", "y": "1.0.0", "z": "1.0.0", **{f"c{c}": "1.0.0" for c in range(n)}}
+    return rows, runs
+
+
+if __name__ == "__main__" and "--no-set" in sys.argv:
+    for n in (3, 4, 5, 8):
+        rows, runs = no_set_distinct(n)
+        for policy in ("shared", "starting"):
+            spent, moved, deps = plan(policy, rows, runs, 1, 1000)
+            print(f"no set, {n} distinct clients x 30 [{policy}]: {spent:.3f}s, {moved}")
+
+
+if __name__ == "__main__" and "--no-set" not in sys.argv:
     main()
