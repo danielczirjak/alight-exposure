@@ -246,7 +246,7 @@ def stage1_sections(state: State) -> dict:
 # ---------- replay ----------
 
 def replay(reset, entries, texts=None, verify=True, previous=None, replies=None,
-           newest_era=3) -> State:
+           newest_era=4) -> State:
     """Rebuild the state from a reset body and log rows. With `verify`, every row must give
     its recorded status (era 1: stage 1's answer) and every plan must keep rules 3 and 4."""
     if reset is None:
@@ -270,7 +270,7 @@ def replay(reset, entries, texts=None, verify=True, previous=None, replies=None,
         if entry[5] < 3:
             state.legacy_high = state.highest_day
             state.has_era2 = state.has_era2 or entry[5] == 2
-    state.rules = 3
+    state.rules = 4
     state.plan_work.pop("output", None)
     return state
 
@@ -293,7 +293,7 @@ class _PlanCheck:
                          if dep.in_window(day) and not state.is_frozen(name, day))
         key = (era, slots, eligible, state.pkg_version.copy(), rows)
         if self.key != key:
-            check_plan(state, day, slots, rows, stage3=era == 3)
+            check_plan(state, day, slots, rows, stage3=era >= 3)
             self.key = key
             self.upgrades = planner.expand(rows)
         return self.upgrades
@@ -325,7 +325,9 @@ def _replay_one(state: State, entry, text, verify: bool, plans, previous, replie
         _fail(f"{path} with key {key!r} is not a request stage 1 accepts")
     # A row is decided by the rules of the stage that answered it (stage 1 and 2: no
     # `requires`, answers without it).
-    state.rules = 3 if era == 3 else 2
+    state.rules = era if era >= 3 else 2
+    if era < 4 and operation in STAGE4_OPERATIONS:
+        _fail(f"{path} with key {key!r} is not a request stage {max(era, 2)} accepts")
     plan_row = era >= 2 and path == "/plans" and status == ops.CREATED
     known = previous.get(text) if plan_row and previous and text is not None else None
 
@@ -369,6 +371,7 @@ def _replay_one(state: State, entry, text, verify: bool, plans, previous, replie
 
 # What a stage-1 service accepts: its seven POSTs, every package in plain (no "ecosystem"
 # anywhere, so versions are read as plain versions), under the same body rules.
+STAGE4_OPERATIONS = frozenset((ops.post_amendment, ops.post_withdrawal, ops.post_acceptance))
 STAGE1_OPERATIONS = frozenset((ops.post_release, ops.post_advisory, ops.post_exploited,
                                ops.post_scan, ops.post_change, ops.post_token, ops.post_plan))
 

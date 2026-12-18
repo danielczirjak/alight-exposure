@@ -145,20 +145,87 @@ def post_advisory(state, caller, segs, read_body, plan_source):
             raise ApiError(409, "already_exists", f"advisory {adv_id} exists")
         adv = Advisory(adv_id, ecosystem, name, body["ranges"], severity, likelihood, day)
         state.publish(adv)
-        return CREATED, {"advisory": adv.to_json()}
+        return CREATED, {"advisory": adv.to_json(state.rules >= 4)}
     return body, decide
 
 
+def _not_withdrawn(adv):
+    if adv.withdrawn_day is not None:
+        raise ApiError(409, "withdrawn", f"advisory {adv.advisory_id} is withdrawn")
+
+
 def post_exploited(state, caller, segs, read_body, plan_source):
+    adv = path_advisory(state, segs[1])
+    stage4 = state.rules >= 4
+    body = v.obj(read_body(), ("day",), ("since",) if stage4 else ())
+    v.day(body["day"])
+    since = None
+    if "since" in body:          # stage-4 "Exploits found late"
+        since = body["since"]
+        if not v.is_int(since) or not 0 <= since <= body["day"]:
+            raise invalid("since must be a day from 0 to the flag's day")
+
+    def decide(day):
+        if stage4:
+            _not_withdrawn(adv)
+        if adv.exploited_day is not None:
+            raise ApiError(409, "already_exploited", "advisory is already flagged")
+        if since is not None and since < adv.published_day:
+            raise ApiError(409, "before_publication", "since is before the advisory's publication")
+        state.flag_exploited(adv, day if since is None else since)
+        return OK, {"advisory": adv.to_json(stage4)}
+    return body, decide
+
+
+def post_amendment(state, caller, segs, read_body, plan_source):
+    """Stage-4 "Amendments and withdrawals": new ranges and/or severity from `day` on."""
+    adv = path_advisory(state, segs[1])
+    body = v.obj(read_body(), ("day",), ("ranges", "severity"))
+    v.day(body["day"])
+    if "ranges" not in body and "severity" not in body:
+        raise invalid("an amendment needs ranges or severity")
+    if "ranges" in body:
+        ranges_in(adv.ecosystem, body["ranges"])
+    severity = v.int_in(body["severity"], 0, 100, "severity") if "severity" in body else None
+
+    def decide(day):
+        _not_withdrawn(adv)
+        state.amend(adv, day, body.get("ranges"), severity)
+        return OK, {"advisory": adv.to_json()}
+    return body, decide
+
+
+def post_withdrawal(state, caller, segs, read_body, plan_source):
     adv = path_advisory(state, segs[1])
     body = v.obj(read_body(), ("day",))
     v.day(body["day"])
 
     def decide(day):
-        if adv.exploited_day is not None:
-            raise ApiError(409, "already_exploited", "advisory is already flagged")
-        state.flag_exploited(adv, day)
+        _not_withdrawn(adv)
+        state.withdraw(adv, day)
         return OK, {"advisory": adv.to_json()}
+    return body, decide
+
+
+def post_acceptance(state, caller, segs, read_body, plan_source):
+    """Stage-4 "Accepted risk": the exposure weighs nothing and is not overdue from `day`
+    through `until`."""
+    body = v.obj(read_body(), ("deployment_id", "advisory_id", "until", "day"))
+    dep_id = v.ident(body["deployment_id"], "deployment_id")
+    adv_id = v.ident(body["advisory_id"], "advisory_id")
+    day = v.day(body["day"])
+    until = v.day(body["until"], "until")
+    if until < day:
+        raise invalid("until must be at least day")
+
+    def decide(day):
+        if state.deployment_of(caller, dep_id) is None:      # a body id: decided here (J1)
+            raise not_found(f"no deployment {dep_id!r}")
+        if adv_id not in state.exposures.get(dep_id, {}):
+            raise ApiError(409, "not_exposed", f"{dep_id} has no open exposure to {adv_id}")
+        state.accept(dep_id, adv_id, day, until)
+        return CREATED, {"acceptance": {"deployment_id": dep_id, "advisory_id": adv_id,
+                                        "from": day, "until": until}}
     return body, decide
 
 
@@ -302,6 +369,12 @@ def find(segs):
         return post_advisory, {"feed"}
     if n == 3 and segs[0] == "advisories" and segs[2] == "exploited":
         return post_exploited, {"feed"}
+    if n == 3 and segs[0] == "advisories" and segs[2] == "amendments":
+        return post_amendment, {"feed"}
+    if n == 3 and segs[0] == "advisories" and segs[2] == "withdrawal":
+        return post_withdrawal, {"feed"}
+    if segs == ["acceptances"]:
+        return post_acceptance, {"team", "ops"}
     if n == 3 and segs[0] == "deployments" and segs[2] == "scans":
         return post_scan, {"scanner"}
     if n == 3 and segs[0] == "deployments" and segs[2] == "changes":
@@ -346,7 +419,7 @@ def _plan_answer(state, plan, compacted):
 
 
 def execute(state: State, caller: str, key: str, path: str, body: dict, decide, encode,  # pylint: disable=too-many-arguments
-            era=3, kept=None, text=None, compacted=None, known_plan=None):
+            era=4, kept=None, text=None, compacted=None, known_plan=None):
     """Repeated key, stale_time, then `decide`. Returns (status, answer bytes, recorded). A
     response from this step on is remembered and appended to the log. For an era-1 row
     (replayed from a stage-1 export) `kept` is stage 1's answer: it is what is remembered and
@@ -360,10 +433,18 @@ def execute(state: State, caller: str, key: str, path: str, body: dict, decide, 
                        "this key was used with another body or path")
     day = body["day"]
     try:
-        if day < state.highest_day:
+        lowest = state.highest_day
+        if state.rules >= 4 and path.startswith("/deployments/") and path.endswith("/scans") \
+                and path.count("/") == 3:
+            # Stage-4 "Late scans": up to 14 days back, never before an imported stage-3 day.
+            lowest = max(state.highest_day - 14, state.scan_floor)
+        if day < lowest:
             raise ApiError(409, "stale_time", "day is before the highest accepted day")
         status, answer = decide(day)
-        state.highest_day = max(state.highest_day, day)
+        if day > state.highest_day:
+            state.raise_days.append(day)
+            state.raise_seqs.append(len(state.log))
+            state.highest_day = day
     except ApiError as err:          # refusals decide before they change anything
         status, answer = err.status, err.body()
     plan_made = path == "/plans" and status == CREATED

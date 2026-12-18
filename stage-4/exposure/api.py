@@ -291,6 +291,21 @@ class Service:
             raise invalid(f"as_of must be a day from {state.floor} to {state.highest_day}")
         return int(text)
 
+    def _known(self, params, day):
+        """The optional `known` (stage-4 "Reading what was known"), checked after `as_of`: a
+        day from `as_of` (and an imported stage-3 document's highest day) to the highest
+        accepted day. Returns the acceptance order it cuts the log at, or None for now."""
+        if "known" not in params:
+            return None
+        values = params["known"]
+        text = values[0]
+        state = self.state
+        low = max(day if day is not None else 0, state.scan_floor)
+        if day is None or len(values) != 1 or not (text.isascii() and text.isdigit()) or \
+                not low <= int(text) <= state.highest_day:
+            raise invalid(f"known needs as_of and must be a day from {low} to {state.highest_day}")
+        return state.known_cut(int(text))
+
     def get_deployment(self, req):
         caller = self._caller(req, {"ops", "team"})
         dep = ops.path_deployment(self.state, caller, req.segments[1])
@@ -321,6 +336,7 @@ class Service:
                 raise invalid("after must be <deployment_id>/<advisory_id>")
             after = (parts[0], parts[1])
         day = self._as_of(params)
+        cut = self._known(params, day)
         state = self.state
         if "deployment_id" in params:
             only = ops.path_deployment(state, caller, params["deployment_id"][0])
@@ -330,26 +346,36 @@ class Service:
                        if team_caller(state.deployments[d].team_id) == caller]
         else:
             dep_ids = state.deployment_order
-        return OK, encode(page_exposures(state, dep_ids, after, limit, ecosystem, day))
+        return OK, encode(page_exposures(state, dep_ids, after, limit, ecosystem, day, cut))
 
     def get_summary(self, req):
         self._caller(req, {"ops"})
-        day = self._as_of(parse_qs(req.query, keep_blank_values=True))
+        params = parse_qs(req.query, keep_blank_values=True)
+        day = self._as_of(params)
+        cut = self._known(params, day)
+        if cut is not None:
+            return OK, self.state.known_summary(day, cut, encode)
         if day is None or day == self.state.highest_day:     # the end of today is now
             return OK, self._cached("summary", lambda state: encode(state.summary()))
         return OK, self.state.past_summary(day, encode)
 
 
-def page_exposures(state: State, dep_ids, after, limit, ecosystem=None, day=None) -> dict:
+def page_exposures(state: State, dep_ids, after, limit, ecosystem=None, day=None,  # pylint: disable=too-many-arguments
+                   cut=None) -> dict:
     """Open exposures ordered by the pair (deployment_id, advisory_id), strictly after `after`,
-    only of packages in `ecosystem` when one is given; with `day`, those open at its end."""
+    only of packages in `ecosystem` when one is given; with `day`, those open at its end (as
+    known before request `cut` when given)."""
     import bisect
     start = 0 if after is None else bisect.bisect_left(dep_ids, after[0])
     out = []
     has_more = False
     for dep_id in dep_ids[start:]:
-        exposures = state.exposures.get(dep_id) if day is None else \
-            state.open_as_of(dep_id, day, ecosystem)
+        view = None
+        if cut is not None:
+            exposures, view = state.known_open(state.deployments[dep_id], day, cut, ecosystem)
+        else:
+            exposures = state.exposures.get(dep_id) if day is None else \
+                state.open_as_of(dep_id, day, ecosystem)
         if not exposures:
             continue
         adv_ids = sorted(exposures)
@@ -364,7 +390,7 @@ def page_exposures(state: State, dep_ids, after, limit, ecosystem=None, day=None
             if len(out) == limit:
                 has_more = True
                 break
-            out.append(state.exposure_json(dep, adv_id, exposures[adv_id], day))
+            out.append(state.exposure_json(dep, adv_id, exposures[adv_id], day, view))
         if has_more:
             break
     return {"exposures": out, "has_more": has_more}

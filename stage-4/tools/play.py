@@ -1,4 +1,4 @@
-"""Play world_3 sample quarters against the service in-process (no HTTP), for planner work.
+"""Play world_4 sample quarters against the service in-process (no HTTP), for planner work.
 
     <harness venv python> tools/play.py --seeds 1,2,3,4,5 --policies starting,default
 
@@ -22,7 +22,7 @@ WORLD_DIR = os.environ.get("WORLD_DIR", os.path.join(
 sys.path.insert(0, os.path.abspath(WORLD_DIR))
 
 import held  # noqa: E402
-import world_3 as world  # noqa: E402  (stage 3: requirements, via, reads of the past)
+import world_4 as world  # noqa: E402  (stage 4: revisions, late scans, accepted risk)
 from exposure.api import Service  # noqa: E402
 from exposure.planner import DEFAULT_POLICY  # noqa: E402
 
@@ -68,7 +68,7 @@ class Local:
 def play(seed: int, policy: str, sizes: dict, roundtrip=False) -> dict:
     with tempfile.TemporaryDirectory() as d:
         service = Local(policy, d)
-        played = world.World(world.make_quarter(seed, **sizes), service, 3)
+        played = world.World(world.make_quarter(seed, **sizes), service, 4)
         started = time.monotonic()
         result = played.play()
         world.audit(played)

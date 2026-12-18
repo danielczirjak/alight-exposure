@@ -29,7 +29,8 @@ def fix_by_delta(severity: int) -> int:
 
 class Deployment:
     __slots__ = ("deployment_id", "team_id", "criticality", "windows", "packages",
-                 "parsed", "last_scan_day", "history_days", "history", "_via")
+                 "parsed", "last_scan_day", "history_days", "history", "_via", "scans",
+                 "changes", "initial")
 
     def __init__(self, deployment_id, team_id, criticality, windows):
         self.deployment_id = deployment_id
@@ -45,6 +46,34 @@ class Deployment:
         self.history_days = [0]
         self.history = [(criticality, self.windows, self.packages, self.parsed, None)]
         self._via = None        # (packages dict, {package: [top-level names]})
+        # Stage 4: every scan and change at its moment (day, acceptance order), in moment
+        # order: a late scan is inserted, and the history is rebuilt from these.
+        self.scans = []         # (day, seq, packages, parsed)
+        self.changes = []       # (day, seq, criticality or None, windows or None)
+        self.initial = (criticality, self.windows)
+
+    def rebuild_history(self):
+        """The history again from the scans and changes in moment order (after a late scan)."""
+        events = sorted([(s[0], s[1], 0, s) for s in self.scans]
+                        + [(c[0], c[1], 1, c) for c in self.changes], key=lambda e: e[:2])
+        criticality, windows = self.initial
+        packages, parsed, last_scan = {}, {}, None
+        days, history = [0], [(criticality, windows, packages, parsed, None)]
+        for day, _seq, kind, event in events:
+            if kind == 0:
+                packages, parsed, last_scan = event[2], event[3], day
+            else:
+                if event[2] is not None:
+                    criticality = event[2]
+                if event[3] is not None:
+                    windows = event[3]
+            entry = (criticality, windows, packages, parsed, last_scan)
+            if days[-1] == day:
+                history[-1] = entry
+            else:
+                days.append(day)
+                history.append(entry)
+        self.history_days, self.history = days, history
 
     def remember(self, day: int):
         """Record the deployment as it now stands, for reads of `day` and later days."""
@@ -86,7 +115,8 @@ class Deployment:
 
 class Advisory:
     __slots__ = ("advisory_id", "ecosystem", "name", "key", "ranges_json", "ranges", "severity",
-                 "likelihood", "published_day", "exploited_day")
+                 "likelihood", "published_day", "exploited_day", "exploited_seq", "amended_day",
+                 "withdrawn_day", "versions", "version_days")
 
     def __init__(self, advisory_id, ecosystem, name, ranges_json, severity, likelihood,
                  published_day, exploited_day=None):
@@ -94,24 +124,72 @@ class Advisory:
         self.ecosystem = ecosystem
         self.name = name
         self.key = (ecosystem, name)
+        self.ranges_json = []
+        self.ranges = []
+        self._set_ranges(ranges_json)
+        self.severity = severity
+        self.likelihood = likelihood
+        self.published_day = published_day
+        self.exploited_day = exploited_day
+        self.exploited_seq = -1     # acceptance order of the flag (stage-4 `known` reads)
+        self.amended_day = None
+        self.withdrawn_day = None
+        # Stage 4: the advisory at each of its moments: (day, seq, ranges or None when
+        # withdrawn, severity), in moment order (they are always accepted in day order).
+        self.versions = []
+        self.version_days = []
+
+    def _set_ranges(self, ranges_json):
+        ecosystem = self.ecosystem
         self.ranges_json = [{"introduced": r["introduced"], "fixed": r["fixed"]}
                             for r in ranges_json]
         self.ranges = [(None if r["introduced"] is None else order_key(ecosystem, r["introduced"]),
                         None if r["fixed"] is None else order_key(ecosystem, r["fixed"]))
                        for r in ranges_json]
-        self.severity = severity
-        self.likelihood = likelihood
-        self.published_day = published_day
-        self.exploited_day = exploited_day
+
+    def mark(self, day: int, seq: int):
+        """Record the advisory as it now stands, from moment (day, seq) on."""
+        self.versions.append((day, seq, None if self.withdrawn_day is not None else self.ranges,
+                              self.severity))
+        self.version_days.append(day)
+
+    def amend(self, day, seq, ranges_json, severity):
+        if ranges_json is not None:
+            self._set_ranges(ranges_json)
+        if severity is not None:
+            self.severity = severity
+        self.amended_day = day
+        self.mark(day, seq)
+
+    def withdraw(self, day, seq):
+        self.withdrawn_day = day
+        self.mark(day, seq)
+        self.ranges = []            # exposes nothing from now on; the record keeps its ranges
+
+    def severity_at(self, day: int) -> int:
+        """The severity at the end of `day` (as published before any version)."""
+        at = bisect.bisect_right(self.version_days, day) - 1
+        return self.versions[at][3] if at >= 0 else self.versions[0][3]
 
     def contains(self, version_key) -> bool:
         """Inside one of the ranges, in the ecosystem's order."""
-        for low, high in self.ranges:
-            if (low is None or version_key >= low) and (high is None or version_key < high):
-                return True
-        return False
+        return in_ranges(self.ranges, version_key)
 
-    def to_json(self) -> dict:
+    def to_json(self, stage4=True) -> dict:
+        """The record; before stage 4 (replayed answers) without amended_day and withdrawn_day."""
+        if stage4:
+            return {
+                "advisory_id": self.advisory_id,
+                "ecosystem": self.ecosystem,
+                "package": self.name,
+                "ranges": [dict(r) for r in self.ranges_json],
+                "severity": self.severity,
+                "likelihood": self.likelihood,
+                "published_day": self.published_day,
+                "exploited_day": self.exploited_day,
+                "amended_day": self.amended_day,
+                "withdrawn_day": self.withdrawn_day,
+            }
         return {
             "advisory_id": self.advisory_id,
             "ecosystem": self.ecosystem,
@@ -124,16 +202,32 @@ class Advisory:
         }
 
 
+def in_ranges(ranges, version_key) -> bool:
+    for low, high in ranges:
+        if (low is None or version_key >= low) and (high is None or version_key < high):
+            return True
+    return False
+
+
 class Exposure:
     """One open interval of an exposure: open from the end of `opened_day` until the end of
-    `closed_day` (None while open). Closing and reopening makes a new interval."""
-    __slots__ = ("advisory_id", "opened_day", "fix_by", "closed_day")
+    `closed_day` (None while open). Closing and reopening makes a new interval. Its fix_by
+    follows the advisory's severity on the day read (stage-4 rule 5)."""
+    __slots__ = ("advisory_id", "opened_day", "closed_day", "adv")
 
-    def __init__(self, opened_day, fix_by, advisory_id=None):
-        self.advisory_id = advisory_id
+    def __init__(self, opened_day, adv):
+        self.advisory_id = adv.advisory_id
+        self.adv = adv
         self.opened_day = opened_day
-        self.fix_by = fix_by
         self.closed_day = None
+
+    @property
+    def fix_by(self) -> int:
+        """fix_by as read now (the current severity is the severity on the highest day)."""
+        return self.opened_day + fix_by_delta(self.adv.severity)
+
+    def fix_by_at(self, day: int) -> int:
+        return self.opened_day + fix_by_delta(self.adv.severity_at(day))
 
     def open_at(self, day: int) -> bool:
         return self.opened_day <= day and (self.closed_day is None or self.closed_day > day)
@@ -197,7 +291,7 @@ class State:
         self.floor = 0              # the earliest day `as_of` may read (stage-2 import)
         self.legacy_high = 0        # the highest day after the last row of an older export
         self.has_era2 = False       # whether the log holds rows of a stage-2 export
-        self.rules = 3              # the stage whose rules decide requests (replay of old rows)
+        self.rules = 4              # the stage whose rules decide requests (replay of old rows)
         self.advisories = {}        # id -> Advisory
         self.advs_by_package = {}   # package -> list of advisory ids
         self.exposures = {}         # deployment id -> {advisory id -> Exposure}
@@ -223,6 +317,15 @@ class State:
         self.reset_body = None      # the accepted reset body
         self.reset_text = None      # its canonical JSON, made once for the export
         self.log = []               # canonical JSON text of each log row
+        # Stage 4
+        self.pairs = {}             # deployment id -> {advisory id -> [Exposure] in order}
+        self.deps_ever = {}         # package -> ids of deployments any scan listed it for
+        self.acceptances = {}       # (deployment id, advisory id) -> [(from, until)]
+        self.acceptance_texts = []  # [deployment id, advisory id, from, until]
+        self.raise_days = []        # each day that raised the highest accepted day ...
+        self.raise_seqs = []        # ... and the acceptance order of the request that did
+        self.scan_floor = 0         # no scan before this day (the highest of a stage-3 import)
+        self.known_cache = {}       # (as_of, cut) -> summary bytes (a known view never changes)
 
     # ---------- setup ----------
 
@@ -261,14 +364,6 @@ class State:
         self.plan_cache.pop(dep_id, None)
         self.dep_version[dep_id] = self.dep_version.get(dep_id, 0) + 1
 
-    def set_exposure(self, dep_id: str, adv_id: str, exposure: Exposure):
-        self.exposures.setdefault(dep_id, {})[adv_id] = exposure
-        self._bump_deployment(dep_id)
-
-    def drop_exposure(self, dep_id: str, adv_id: str, day: int):
-        self.exposures[dep_id].pop(adv_id).closed_day = day
-        self._bump_deployment(dep_id)
-
     def record(self, caller, key, path, body, digest, status, data: bytes, era: int, payload,
                text=None):
         """Remember a response for (caller, key) and append the request to the log."""
@@ -302,18 +397,36 @@ class State:
             return None
         return dep
 
+    def seq(self) -> int:
+        """The acceptance order of the request being decided (its log row)."""
+        return len(self.log)
+
+    def accepted_until(self, dep_id: str, adv_id: str, day: int):
+        """The highest until among the acceptances covering `day`, or None."""
+        best = None
+        for start, until in self.acceptances.get((dep_id, adv_id), ()):
+            if start <= day <= until and (best is None or until > best):
+                best = until
+        return best
+
     def exposure_json(self, dep: Deployment, adv_id: str, exposure: Exposure,
-                      day=None) -> dict:
-        """An open exposure now, or (with `day`) as it stood at the end of that day."""
+                      day=None, view=None) -> dict:
+        """An open exposure now, or (with `day`) as it stood at the end of that day; `view`
+        is a known view (packages, parsed, cut) for reads with `known`."""
         adv = self.advisories[adv_id]
-        if day is None:
+        read = self.highest_day if day is None else day
+        if view is not None:
+            packages, parsed, cut = view
+            exploited = adv.exploited_day is not None and adv.exploited_seq < cut and \
+                adv.exploited_day <= day
+        elif day is None:
             packages, parsed = dep.packages, dep.parsed
             exploited = adv.exploited_day is not None
-            overdue = self.highest_day > exposure.fix_by
         else:
             _crit, _windows, packages, parsed, _scan = dep.as_of(day)
             exploited = adv.exploited_day is not None and adv.exploited_day <= day
-            overdue = day > exposure.fix_by
+        fix_by = exposure.fix_by_at(read)
+        accepted = self.accepted_until(dep.deployment_id, adv_id, read)
         return {
             "deployment_id": dep.deployment_id,
             "advisory_id": adv_id,
@@ -322,9 +435,10 @@ class State:
             "version": packages[adv.key],
             "via": self.via(dep, packages, parsed)[adv.key],
             "opened_day": exposure.opened_day,
-            "fix_by": exposure.fix_by,
+            "fix_by": fix_by,
             "exploited": exploited,
-            "overdue": overdue,
+            "overdue": accepted is None and read > fix_by,
+            "accepted_until": accepted,
         }
 
     def via(self, dep: Deployment, packages: dict, parsed: dict) -> dict:
@@ -372,7 +486,8 @@ class State:
         return self.package_index(adv.key).closing(adv.advisory_id, running)
 
     def past_summary(self, day: int, encode) -> bytes:
-        """The summary answer as it stood at the end of `day` < highest_day (final)."""
+        """The summary answer as it stood at the end of `day` < highest_day. Kept until a late
+        scan or a late exploit flag rewrites the days from its own on."""
         found = self.past_summaries.get(day)
         if found is None:
             for past, summary in self._sweep().items():
@@ -381,17 +496,25 @@ class State:
             found = self.past_summaries[day]
         return found
 
+    def rewrite_from(self, day: int):
+        """Days from `day` on read differently now: drop their kept summaries."""
+        if day < self.past_through:
+            for past in range(day, self.past_through):
+                self.past_summaries.pop(past, None)
+            self.past_through = day
+
     def _sweep(self) -> dict:
         """The summaries of every day from past_through to highest_day - 1, in one pass over
         the exposure intervals: each interval adds its weight to the days it was open, in
-        pieces between the days its weight changes (overdue from fix_by + 1, exploited from
-        exploited_day, the deployment's criticality changes), through difference arrays."""
+        pieces between the days its weight changes (exploited from exploited_day, the
+        deployment's criticality, the advisory's severity, acceptances, and overdue from
+        fix_by + 1 for the severity of the piece), through difference arrays."""
         low, high = self.past_through, self.highest_day - 1
         if low > high:
             return {}
         size = high - low + 2
         count, overdue, exploited, risk = [0] * size, [0] * size, [0] * size, [0] * size
-        advisories = self.advisories
+        acceptances = self.acceptances
         for dep_id, intervals in self.intervals.items():
             dep = self.deployments[dep_id]
             history, history_days = dep.history, dep.history_days
@@ -407,17 +530,31 @@ class State:
                 end = high if closed is None or closed - 1 > high else closed - 1
                 if start > end:
                     continue
-                adv = advisories[exposure.advisory_id]
-                severity, flagged, late = adv.severity, adv.exploited_day, exposure.fix_by + 1
+                adv = exposure.adv
+                flagged = adv.exploited_day
+                accepted = acceptances.get((dep_id, adv.advisory_id), ())
                 cuts = {start, end + 1}
-                if start < late <= end:
-                    cuts.add(late)
                 if flagged is not None and start < flagged <= end:
                     cuts.add(flagged)
                 if not steady:
                     cuts.update(d for d in change_days if start < d <= end)
+                if len(adv.versions) > 1:
+                    cuts.update(d for d in adv.version_days if start < d <= end)
+                for begin, until in accepted:
+                    if start < begin <= end:
+                        cuts.add(begin)
+                    if start < until + 1 <= end:
+                        cuts.add(until + 1)
                 cuts = sorted(cuts)
+                pieces = []
                 for first, after in zip(cuts, cuts[1:]):
+                    late = exposure.opened_day + fix_by_delta(adv.severity_at(first)) + 1
+                    if first < late < after:
+                        pieces += [(first, late), (late, after)]
+                    else:
+                        pieces.append((first, after))
+                for first, after in pieces:
+                    severity = adv.severity_at(first)
                     crit = crits[0] if steady else crits[bisect.bisect_right(change_days, first) - 1]
                     weight = crit * severity
                     i, j = first - low, after - low
@@ -425,7 +562,9 @@ class State:
                         weight *= 10
                         exploited[i] += 1
                         exploited[j] -= 1
-                    if first >= late:
+                    if any(b <= first <= u for b, u in accepted):
+                        weight = 0
+                    elif first > exposure.opened_day + fix_by_delta(severity):
                         weight *= 5
                         overdue[i] += 1
                         overdue[j] -= 1
@@ -454,6 +593,18 @@ class State:
             return {}
         return {e.advisory_id: e for e in intervals if e.open_at(day)}
 
+    def weigh(self, dep_id, crit, adv, exposure, day, exploited) -> tuple:
+        """(weight, overdue) of an exposure open at the end of `day`."""
+        severity = adv.severity_at(day)
+        weight = crit * severity
+        if exploited:
+            weight *= 10
+        if self.accepted_until(dep_id, adv.advisory_id, day) is not None:
+            return 0, False
+        if day > exposure.opened_day + fix_by_delta(severity):
+            return weight * 5, True
+        return weight, False
+
     def summary(self) -> dict:
         day = self.highest_day
         count = overdue = exploited = risk = 0
@@ -464,18 +615,69 @@ class State:
             crit = self.deployments[dep_id].criticality
             for adv_id, exposure in exposures.items():
                 adv = advisories[adv_id]
-                weight = crit * adv.severity
-                if adv.exploited_day is not None:
-                    exploited += 1
-                    if adv.exploited_day <= day:
-                        weight *= 10
-                if day > exposure.fix_by:
-                    overdue += 1
-                    weight *= 5
+                flagged = adv.exploited_day is not None
+                exploited += flagged
+                weight, late = self.weigh(dep_id, crit, adv, exposure, day,
+                                          flagged and adv.exploited_day <= day)
+                overdue += late
                 count += 1
                 risk += weight
         return {"day": day, "open_exposures": count, "overdue": overdue,
                 "exploited_open": exploited, "risk": risk}
+
+    # ---------- reading what was known (stage 4) ----------
+
+    def known_cut(self, known: int):
+        """The acceptance order of the first request with a day above `known`, or None."""
+        at = bisect.bisect_right(self.raise_days, known)
+        return self.raise_seqs[at] if at < len(self.raise_days) else None
+
+    def known_open(self, dep: Deployment, day: int, cut: int, ecosystem=None):
+        """({advisory id: Exposure} open at the end of `day`, view) as known before request
+        `cut`: only a deployment with a scan of `day` or earlier accepted from `cut` on reads
+        differently from now."""
+        if not any(s[1] >= cut and s[0] <= day for s in dep.scans):
+            _c, _w, packages, parsed, _s = dep.as_of(day)
+            return self.open_as_of(dep.deployment_id, day, ecosystem), (packages, parsed, cut)
+        scans = [s for s in dep.scans if s[1] < cut]
+        packages, parsed = {}, {}
+        for scan in scans:
+            if scan[0] > day:
+                break
+            packages, parsed = scan[2], scan[3]
+        found = {}
+        for key in parsed:
+            if ecosystem is not None and key[0] != ecosystem:
+                continue
+            for adv_id in self.advs_by_package.get(key, ()):
+                for exposure in self.walk(scans, self.advisories[adv_id], cut):
+                    if exposure.open_at(day):
+                        found[adv_id] = exposure
+        return found, (packages, parsed, cut)
+
+    def known_summary(self, day: int, cut: int, encode) -> bytes:
+        held = self.known_cache.get((day, cut))
+        if held is None:
+            count = overdue = exploited = risk = 0
+            for dep_id in self.deployment_order:
+                dep = self.deployments[dep_id]
+                found, _view = self.known_open(dep, day, cut)
+                if not found:
+                    continue
+                crit = dep.as_of(day)[0]
+                for exposure in found.values():
+                    adv = exposure.adv
+                    flagged = adv.exploited_day is not None and adv.exploited_seq < cut and \
+                        adv.exploited_day <= day
+                    exploited += flagged
+                    weight, late = self.weigh(dep_id, crit, adv, exposure, day, flagged)
+                    overdue += late
+                    count += 1
+                    risk += weight
+            held = encode({"day": day, "open_exposures": count, "overdue": overdue,
+                           "exploited_open": exploited, "risk": risk})
+            self.known_cache[(day, cut)] = held
+        return held
 
     # ---------- mutations ----------
 
@@ -507,50 +709,132 @@ class State:
         self.freeze_texts.append(canonical([dep_id, start, until, day]))
         self._bump_deployment(dep_id)
 
-    def _open(self, dep_id: str, adv: Advisory, day: int):
-        exposure = Exposure(day, day + fix_by_delta(adv.severity), adv.advisory_id)
-        self.intervals.setdefault(dep_id, []).append(exposure)
-        self.intervals_eco.setdefault((dep_id, adv.ecosystem), []).append(exposure)
-        self.set_exposure(dep_id, adv.advisory_id, exposure)
+    # Stage 4 "Exposures over time": an exposure of a deployment to an advisory is derived
+    # from their moments alone, so each change re-derives only the pairs it can touch.
+
+    @staticmethod
+    def walk(scans, adv: Advisory, cut=None) -> list:
+        """The intervals of one (deployment, advisory) pair from the deployment's scans and the
+        advisory's versions in moment order (only those accepted before `cut` when given).
+        An interval opened and closed within one day is never seen at a day's end: left out."""
+        key = adv.key
+        events = [(s[0], s[1], 0, s[3].get(key)) for s in scans if cut is None or s[1] < cut]
+        events += [(v[0], v[1], 1, v[2]) for v in adv.versions if cut is None or v[1] < cut]
+        events.sort(key=lambda e: (e[0], e[1]))
+        running, ranges, current, out = None, None, None, []
+        for day, _seq, kind, value in events:
+            if kind == 0:
+                running = value
+            else:
+                ranges = value
+            holds = running is not None and ranges is not None and in_ranges(ranges, running)
+            if holds and current is None:
+                current = Exposure(day, adv)
+            elif not holds and current is not None:
+                current.closed_day = day
+                if current.opened_day < day:
+                    out.append(current)
+                current = None
+        if current is not None:
+            out.append(current)
+        return out
+
+    def _rederive(self, dep: Deployment, adv_ids):
+        """Re-derive the pairs of `dep` with these advisories, then its interval lists."""
+        if not adv_ids:
+            return
+        dep_id = dep.deployment_id
+        current = self.exposures.setdefault(dep_id, {})
+        pairs = self.pairs.setdefault(dep_id, {})
+        for adv_id in adv_ids:
+            found = self.walk(dep.scans, self.advisories[adv_id])
+            if found:
+                pairs[adv_id] = found
+            else:
+                pairs.pop(adv_id, None)
+            if found and found[-1].closed_day is None:
+                current[adv_id] = found[-1]
+            else:
+                current.pop(adv_id, None)
+        mine = sorted((e for held in pairs.values() for e in held),
+                      key=lambda e: (e.opened_day, e.advisory_id))
+        self._set_intervals(dep_id, mine)
+        self._bump_deployment(dep_id)
+
+    def _set_intervals(self, dep_id, mine):
+        if mine:
+            self.intervals[dep_id] = mine
+        else:
+            self.intervals.pop(dep_id, None)
+        for key in [k for k in self.intervals_eco if k[0] == dep_id]:
+            del self.intervals_eco[key]
+        for exposure in mine:
+            self.intervals_eco.setdefault((dep_id, exposure.adv.ecosystem), []).append(exposure)
+
+    def _advisory_moved(self, adv: Advisory):
+        """The advisory has a new version: re-derive it on every deployment that ran it."""
+        self._bump_package(adv.key)
+        for dep_id in sorted(self.deps_ever.get(adv.key, ())):
+            self._rederive(self.deployments[dep_id], [adv.advisory_id])
 
     def publish(self, adv: Advisory):
         """A new advisory opens exposures on every deployment already running an affected version."""
         self.advisories[adv.advisory_id] = adv
         self.advs_by_package.setdefault(adv.key, []).append(adv.advisory_id)
-        self._bump_package(adv.key)
-        for dep_id in self.deps_by_package.get(adv.key, ()):
-            if adv.contains(self.deployments[dep_id].parsed[adv.key]):
-                self._open(dep_id, adv, adv.published_day)
+        adv.mark(adv.published_day, self.seq())
+        self._advisory_moved(adv)
+
+    def amend(self, adv: Advisory, day: int, ranges_json, severity):
+        adv.amend(day, self.seq(), ranges_json, severity)
+        self._advisory_moved(adv)
+
+    def withdraw(self, adv: Advisory, day: int):
+        adv.withdraw(day, self.seq())
+        self._advisory_moved(adv)
 
     def flag_exploited(self, adv: Advisory, day: int):
+        """`day` is the day it has been exploited from (stage 4: `since`, maybe in the past)."""
         adv.exploited_day = day
+        adv.exploited_seq = self.seq()
         self._bump_package(adv.key)
+        for dep_id in self.deps_ever.get(adv.key, ()):
+            self._bump_deployment(dep_id)
+        self.rewrite_from(day)
+
+    def accept(self, dep_id: str, adv_id: str, start: int, until: int):
+        self.acceptances.setdefault((dep_id, adv_id), []).append((start, until))
+        self.acceptance_texts.append(canonical([dep_id, adv_id, start, until]))
+        self._bump_deployment(dep_id)
 
     def scan(self, dep: Deployment, packages: dict, day: int):
-        """The scan replaces what the deployment runs; exposures follow rule 2 from it. An
-        exposure that keeps holding stays open, with `version` showing the new text."""
-        for key in dep.packages:
-            if key not in packages:
-                self.deps_by_package[key].discard(dep.deployment_id)
-        for key in packages:
-            self.deps_by_package.setdefault(key, set()).add(dep.deployment_id)
-        dep.set_packages(packages)
-        dep.last_scan_day = day
-        self._bump_deployment(dep.deployment_id)
-
-        current = self.exposures.setdefault(dep.deployment_id, {})
-        for adv_id in list(current):
-            adv = self.advisories[adv_id]
-            running = dep.parsed.get(adv.key)
-            if running is None or not adv.contains(running):
-                self.drop_exposure(dep.deployment_id, adv_id, day)
-        for key, running in dep.parsed.items():
-            for adv_id in self.advs_by_package.get(key, ()):
-                if adv_id not in current:
-                    adv = self.advisories[adv_id]
-                    if adv.contains(running):
-                        self._open(dep.deployment_id, adv, day)
-        dep.remember(day)
+        """The scan is what the deployment runs from its moment until its next later scan
+        (stage-4 "Late scans"); exposures follow rule 2 by moment. An exposure that keeps
+        holding stays open, with `version` showing the new text."""
+        seq = self.seq()
+        parsed = {key: order_key(key[0], text) for key, text in packages.items()}
+        entry = (day, seq, dict(packages), parsed)
+        at = bisect.bisect_right(dep.scans, (day, seq + 1))
+        before = dep.scans[at - 1][3] if at else {}
+        dep.scans.insert(at, entry)
+        dep_id = dep.deployment_id
+        for key in parsed:
+            self.deps_ever.setdefault(key, set()).add(dep_id)
+        if at == len(dep.scans) - 1:            # the newest: what the deployment runs now
+            for key in dep.packages:
+                if key not in packages:
+                    self.deps_by_package[key].discard(dep_id)
+            for key in packages:
+                self.deps_by_package.setdefault(key, set()).add(dep_id)
+            dep.packages, dep.parsed = entry[2], entry[3]
+        dep.last_scan_day = dep.scans[-1][0]
+        moved = [key for key in set(before) | set(parsed) if before.get(key) != parsed.get(key)]
+        self._rederive(dep, [a for key in moved for a in self.advs_by_package.get(key, ())])
+        self._bump_deployment(dep_id)
+        if day >= dep.history_days[-1]:
+            dep.remember(day)
+        else:
+            dep.rebuild_history()
+        self.rewrite_from(day)
 
     def change(self, dep: Deployment, criticality, windows, day: int):
         self.change_texts.append(canonical([dep.deployment_id, day, criticality,
@@ -559,6 +843,8 @@ class State:
             dep.criticality = criticality
         if windows is not None:
             dep.windows = list(windows)
+        dep.changes.append((day, self.seq(), criticality,
+                            None if windows is None else list(windows)))
         dep.remember(day)
         self._bump_deployment(dep.deployment_id)
 
