@@ -8,6 +8,7 @@ d57d577 (cumulative): reviewer accepted E2–E19 and E24 on behaviour (s4.py 154
 3005ea9: reviewer accepted E21–E23 (upgrade4.py 25/25: stage-3 export imports, 259 era-3 replies byte for byte, floors, 16 resealed forgeries refused, kill -9 byte-identical). E26 rejected locally: 50 cold known summaries in flight 3.37 s; import of a 9.7 MB stage-4 export 14.6 s; each amendment/withdrawal re-derives all 300 deployments (50 in flight 4.37 s).
 E25 verified on 3005ea9 (reviewer): world_4 seeds 4501–4502 in all four profiles, audit ok on all 16 runs, default loss below starting on every run (e.g. standard 163.3M/217.8M, interrupted 156.0M/318.7M). E26 still open on d4bf25b: known summaries with late flags 1.49 s (50 in flight), amendments 4.12 s, full import 13.1 s.
 1080f44: reviewer reopens E21 (a direct stage-1 document sets the scan and known floors; the frozen choice keeps the plain 14-day rule; transfer.replay floors era-1 rows). Chain stage-1→stage-2→stage-4 otherwise 25/25.
+0d16359: reviewer cleared E26 locally on the dense full-volume shape (50 range amendments 0.18 s, 50 flagged known summaries 0.41 s, import of a 9.7 MB export 5.58 s; s4.py 167/0, knowncheck 2,460 pairs, upgrade4 and upgrade3on4 25/25). E21 stays open after its one fix round: a stage-2 document holding only era-1 rows sets the as_of floor but not the scan floor (a scan one day below its highest day answers 200); see GAPS.md.
 
 | # | Section | Requirement | Owner | State |
 |---|---|---|---|---|
@@ -36,5 +37,5 @@ E25 verified on 3005ea9 (reviewer): world_4 seeds 4501–4502 in all four profil
 | E23 | §12 | Amendments, withdrawals and acceptances are remembered like the other POSTs: replay, key reuse, before stale_time, across restart and import; check order as §4. Import and restart judge each plan, acceptance and since against the state known at its own acceptance, never against the final state rewritten by later late scans | B | verified |
 | E24 | Starting policy | The stage-4 starting policy is stage 3's with every open exposure accepted on the plan's day left off the list, selectable only by EXPOSURE_PLANNER=starting | B | verified |
 | E25 | Starting policy | The default planner loses less than the stage-4 starting policy on world_4 sample quarters and keeps rules 3 and 4 on every plan | R | verified |
-| E26 | §2 | Every request within 1 s at full volume with stage-4 shapes (late scans, amendments, known reads, acceptances), 50 in flight; reset and import within 10 s | R | rejected |
+| E26 | §2 | Every request within 1 s at full volume with stage-4 shapes (late scans, amendments, known reads, acceptances), 50 in flight; reset and import within 10 s | R | verified |
 | E27 | §2 | Dockerfile and RUN.md for stage 4; builds and starts without network; healthy within 60 s; state survives ordinary and abrupt restart | A | open |
