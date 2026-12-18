@@ -71,7 +71,6 @@ class Service:
         state = transfer.replay(json.loads(reset_text), [json.loads(e) for e in entries],
                                 entries, verify=False)
         state.floor = floor
-        state.scan_floor = max(state.scan_floor, floor)     # E21: the floors agree
         return state
 
     def _plan(self, state, day, slots):

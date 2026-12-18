@@ -199,7 +199,6 @@ def import_document(raw: bytes, previous=None, replies=None) -> State:
             if sections_text(capture(state, layout=2)) != claimed[1:-1]:
                 _fail("the snapshot is not what the log leads to")
             state.floor = state.highest_day
-            state.scan_floor = max(state.scan_floor, state.floor)   # E21: the floors agree
         else:
             # A stage-3 export (version 4) has no stage-4 row; reads of what was known and
             # scans start at the highest day it records (stage-4 "Upgrades").
@@ -212,7 +211,6 @@ def import_document(raw: bytes, previous=None, replies=None) -> State:
             if not v.is_int(floor) or floor not in ((legacy,) if state.has_era2 else (0, legacy)):
                 _fail("the read floor is not what the history allows")
             state.floor = floor
-            state.scan_floor = max(state.scan_floor, state.floor)   # E21: the floors agree
             if sections_text(capture(state, layout=3 if stage3 else 4)) != claimed[1:-1]:
                 _fail("the snapshot is not what the log leads to")
         return state
