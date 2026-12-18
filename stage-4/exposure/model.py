@@ -11,6 +11,7 @@ stage-1 export and keep stage 1's answer verbatim as payload; era 2 rows are rec
 replay and carry only what replay cannot recompute (a plan's upgrades).
 """
 import bisect
+import contextlib
 import hashlib
 
 from .validate import canonical
@@ -805,6 +806,23 @@ class State:
         self.acceptances.setdefault((dep_id, adv_id), []).append((start, until))
         self.acceptance_texts.append(canonical([dep_id, adv_id, start, until]))
         self._bump_deployment(dep_id)
+
+    @contextlib.contextmanager
+    def hiding_accepted(self, day: int):
+        """Within: every open exposure accepted on `day` is left off `exposures` (stage-4 rule
+        4 and the starting policy do not count it); put back after."""
+        hidden = []
+        for (dep_id, adv_id), _spans in self.acceptances.items():
+            held = self.exposures.get(dep_id)
+            if held and adv_id in held and self.accepted_until(dep_id, adv_id, day) is not None:
+                hidden.append((dep_id, adv_id, held.pop(adv_id)))
+                self._bump_deployment(dep_id)
+        try:
+            yield
+        finally:
+            for dep_id, adv_id, exposure in hidden:
+                self.exposures[dep_id][adv_id] = exposure
+                self._bump_deployment(dep_id)
 
     def scan(self, dep: Deployment, packages: dict, day: int):
         """The scan is what the deployment runs from its moment until its next later scan

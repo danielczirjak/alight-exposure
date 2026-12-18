@@ -312,7 +312,8 @@ def post_plan(state, caller, segs, read_body, plan_source):
     def decide(day):
         if day in state.plans:
             raise ApiError(409, "already_planned", f"day {day} already has a plan")
-        upgrades = plan_source(state, day, slots)
+        with state.hiding_accepted(day):        # stage 4: rule 4 skips accepted exposures
+            upgrades = plan_source(state, day, slots)
         state.add_plan(day)
         return CREATED, {"plan": {"day": day, "slots": slots, "upgrades": upgrades}}
     return body, decide
