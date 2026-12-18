@@ -487,13 +487,18 @@ def expand(rows: list) -> list:
 class _Plan:
     """A plan being built: its upgrades, each deployment's moves, the shared versions and the
     slots taken."""
-    __slots__ = ("chosen", "moves", "in_plan", "used")
+    __slots__ = ("chosen", "moves", "in_plan", "used", "dep_rev", "pkg_rev", "shared_rev")
 
     def __init__(self):
         self.chosen = {}        # (deployment id, package) -> version key
         self.moves = {}         # deployment id -> {package: version key}
         self.in_plan = {}       # non-plain package -> versions some upgrade moves to
         self.used = 0
+        # Change counters: a refusal stays a refusal while they stand still (slots only
+        # shrink): a deployment's moves, a package's planned versions, any planned version.
+        self.dep_rev = {}
+        self.pkg_rev = {}
+        self.shared_rev = 0
 
     def cost(self, package, version) -> int:
         return 0 if package[0] != "plain" and version in self.in_plan.get(package, ()) else 1
@@ -502,8 +507,13 @@ class _Plan:
         self.used += self.cost(package, version)
         self.chosen[(dep_id, package)] = version
         self.moves.setdefault(dep_id, {})[package] = version
+        self.dep_rev[dep_id] = self.dep_rev.get(dep_id, 0) + 1
         if package[0] != "plain":
-            self.in_plan.setdefault(package, set()).add(version)
+            planned = self.in_plan.setdefault(package, set())
+            if version not in planned:
+                planned.add(version)
+                self.pkg_rev[package] = self.pkg_rev.get(package, 0) + 1
+                self.shared_rev += 1
 
     def add_set(self, dep_id, found: dict):
         for package in sorted(found):
@@ -529,13 +539,13 @@ def _ranked(state: State, day: int) -> list:
     return ranked
 
 
-def _closing_set(state: State, plan: _Plan, slots: int, dep, adv):
-    """The smallest set of upgrades of `dep` that rule 3 lets join `plan` within `slots` and
-    that closes `adv`'s exposure, or None."""
+def _closing_set(state: State, plan: _Plan, slots: int, dep, adv, fewest=False):
+    """A set of upgrades of `dep` that rule 3 lets join `plan` within `slots` and that closes
+    `adv`'s exposure (with `fewest`, one with the fewest upgrades), or None."""
     package = adv.key
     targets = list(_closers(state.package_index(package), adv.advisory_id, dep.parsed[package]))
     return joint.joint_set(state, dep, plan.moves.get(dep.deployment_id, {}), package, targets,
-                           slots - plan.used, plan.in_plan)
+                           slots - plan.used, plan.in_plan, fewest)
 
 
 def starting_policy3(state: State, day: int, slots: int) -> list:
@@ -546,12 +556,18 @@ def starting_policy3(state: State, day: int, slots: int) -> list:
     walk again; stop when there is none."""
     ranked = _ranked(state, day)
     plan = _Plan()
+    refused = {}        # advisory/deployment -> counters when the walk last found nothing
+    unset = {}          # the same for the smallest-set search
     while True:
         added = False
         for _key, dep, adv in ranked:
             dep_id, package = dep.deployment_id, adv.key
             if (dep_id, package) in plan.chosen:
                 continue
+            mark = (plan.dep_rev.get(dep_id, 0), plan.pkg_rev.get(package, 0))
+            if refused.get((dep_id, adv.advisory_id)) == mark:
+                continue                        # nothing it depends on has changed
+            refused[(dep_id, adv.advisory_id)] = mark
             moved = plan.moves.get(dep_id, {})
             index = state.package_index(package)
             for version in _closers(index, adv.advisory_id, dep.parsed[package]):
@@ -566,12 +582,17 @@ def starting_policy3(state: State, day: int, slots: int) -> list:
         if added:
             continue
         for _key, dep, adv in ranked:
-            if (dep.deployment_id, adv.key) in plan.chosen:
+            dep_id = dep.deployment_id
+            if (dep_id, adv.key) in plan.chosen:
                 continue
-            found = _closing_set(state, plan, slots, dep, adv)
+            mark = (plan.dep_rev.get(dep_id, 0), plan.shared_rev)
+            if unset.get((dep_id, adv.advisory_id)) == mark:
+                continue
+            found = _closing_set(state, plan, slots, dep, adv, fewest=True)
             if found:
-                plan.add_set(dep.deployment_id, found)
+                plan.add_set(dep_id, found)
                 break
+            unset[(dep_id, adv.advisory_id)] = mark
         else:
             break
     return _listed(state, plan.chosen)

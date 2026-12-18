@@ -187,6 +187,7 @@ class State:
         self.yanked = {}            # (package, order key) -> day of the yank
         self.requires = {}          # (package, order key) -> [(name, low key, high key)]
         self.requires_json = {}     # (package, order key) -> requires as released
+        self.bounds_on = {}         # package -> sorted range bounds any requirement on it states
         self.intervals = {}         # deployment id -> [Exposure], every interval, in order
         self.intervals_eco = {}     # (deployment id, ecosystem) -> [Exposure], in order
         # Summaries of days before the highest accepted day never change again (no request
@@ -483,6 +484,13 @@ class State:
         bisect.insort(self.release_versions.setdefault(package, []), version_key)
         if requires:
             self.requires[(package, version_key)] = list(requires)
+            for name, low, high in requires:
+                bounds = self.bounds_on.setdefault((package[0], name), [])
+                for bound in (low, high):
+                    if bound is not None:
+                        at = bisect.bisect_left(bounds, bound)
+                        if at == len(bounds) or bounds[at] != bound:
+                            bounds.insert(at, bound)
         self.requires_json[(package, version_key)] = list(requires_json)
         self.release_text[(package, version_key)] = text
         self.release_day[(package, version_key)] = day
