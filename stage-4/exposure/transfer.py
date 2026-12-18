@@ -1,7 +1,7 @@
 """State transfer (stage-1 §13; stage-2 "Upgrades") and the replay that rebuilds state from
 the log.
 
-The export document is {"format", "version": 3, "digest", "state"}, and `state` holds:
+The export document is {"format", "version": 5, "digest", "state"}, and `state` holds:
 
 - `_reset`: the accepted reset body;
 - `_log`: every request that reached the repeated-key step, in order, as
@@ -12,7 +12,9 @@ The export document is {"format", "version": 3, "digest", "state"}, and `state` 
 - the snapshot sections, the state that history leads to: `advisories`, `callers`, `changes`,
   `deployments`, `exposures`, `freezes`, `highest_day`, `plans` (day and the SHA-256 of each
   plan), `releases`, `remembered` (keys, paths, body digests and statuses), `teams`,
-  `token_history` and `yanks`.
+  `token_history` and `yanks`; stage 3 adds `floor` (the earliest `as_of`) and each release's
+  requires; stage 4 adds `acceptances` and each advisory's amended_day and withdrawn_day.
+  Era 3 rows are stage-3 rows (version 4 documents), era 4 rows this service's.
 
 `digest` is the SHA-256 of the canonical JSON of `state`. Import checks it and then, on its
 own, replays the log through the same operations as live requests: every row must pass its
@@ -34,13 +36,15 @@ from .model import State, team_caller
 from .versions import ECOSYSTEMS, order_key
 
 FORMAT = "exposure-state"
-VERSION = 4
+VERSION = 5
+STAGE3_VERSION = 4
 STAGE2_VERSION = 3
 STAGE1_VERSION = 2
 STAGE2_SECTIONS = ("advisories", "callers", "changes", "deployments", "exposures", "freezes",
                    "highest_day", "plans", "releases", "remembered", "teams", "token_history",
                    "yanks")
-SECTIONS = tuple(sorted(STAGE2_SECTIONS + ("floor",)))
+STAGE3_SECTIONS = tuple(sorted(STAGE2_SECTIONS + ("floor",)))
+SECTIONS = tuple(sorted(STAGE3_SECTIONS + ("acceptances",)))
 STAGE1_SECTIONS = ("highest_day", "teams", "callers", "token_history", "deployments", "changes",
                    "releases", "advisories", "exposures", "plans", "remembered")
 
@@ -69,7 +73,7 @@ def _fragment(state: State, kind: str, key, version, build) -> str:
     return held[1]
 
 
-def capture(state: State, layout: int = 3) -> tuple:
+def capture(state: State, layout: int = 4) -> tuple:
     """Everything the export needs, taken quickly under the lock: references to texts that are
     never changed once made, and per-deployment, per-advisory and per-package fragments rebuilt
     only when their counter moved."""
@@ -90,21 +94,22 @@ def capture(state: State, layout: int = 3) -> tuple:
             for adv_id in sorted(held)))
         if text:
             exposures.append(text)
-    advisories = [_fragment(state, "adv", adv_id,
+    # Stage 4 adds amended_day and withdrawn_day to each advisory (layout 4).
+    advisories = [_fragment(state, "adv" if layout >= 4 else "adv3", adv_id,
                             state.pkg_version.get(state.advisories[adv_id].key, 0),
-                            lambda: canonical(state.advisories[adv_id].to_json()))
+                            lambda: canonical(state.advisories[adv_id].to_json(layout >= 4)))
                   for adv_id in sorted(state.advisories)]
     releases = []
     for package in sorted(state.release_versions):
         # Stage 3 adds each release's requires; a stage-2 document has none (layout 2).
-        releases.append(_fragment(state, "rel" if layout == 3 else "rel2", package,
+        releases.append(_fragment(state, "rel" if layout >= 3 else "rel2", package,
                                   state.pkg_version.get(package, 0),
                                   lambda: ",".join(
                                       canonical([package[0], package[1],
                                                  state.release_text[(package, key)],
                                                  state.release_day[(package, key)]]
                                                 + ([state.requires_json.get((package, key), [])]
-                                                   if layout == 3 else []))
+                                                   if layout >= 3 else []))
                                       for key in state.release_versions[package])))
     if state.reset_text is None:
         state.reset_text = canonical(state.reset_body)
@@ -113,14 +118,16 @@ def capture(state: State, layout: int = 3) -> tuple:
             state.change_texts[:], deployments, exposures, state.freeze_texts[:],
             state.highest_day, state.plan_texts[:], releases, state.remembered_texts[:],
             canonical(sorted(state.teams)), canonical(sorted(state.token_history)),
-            state.yank_texts[:], state.floor if layout == 3 else None)
+            state.yank_texts[:], state.floor if layout >= 3 else None,
+            state.acceptance_texts[:] if layout >= 4 else None)
 
 
 def sections_text(parts: tuple) -> str:
     """The snapshot sections of canonical(state), without the surrounding braces."""
     (_log, _reset, advisories, callers, changes, deployments, exposures, freezes, highest,
-     plans, releases, remembered, teams, history, yanks, floor) = parts
-    return "".join(('"advisories":[', ",".join(advisories), '],"callers":', callers,
+     plans, releases, remembered, teams, history, yanks, floor, acceptances) = parts
+    return "".join(("" if acceptances is None else '"acceptances":[%s],' % ",".join(acceptances),
+                    '"advisories":[', ",".join(advisories), '],"callers":', callers,
                     ',"changes":[', ",".join(changes), '],"deployments":[',
                     ",".join(deployments), '],"exposures":[', ",".join(exposures),
                     "]" if floor is None else '],"floor":%d' % floor,
@@ -148,15 +155,17 @@ def import_document(raw: bytes, previous=None, replies=None) -> State:
     del raw
     v.obj(doc, ("format", "version", "digest", "state"), where="document")
     if doc["format"] != FORMAT or not v.is_int(doc["version"]) or \
-            doc["version"] not in (VERSION, STAGE2_VERSION, STAGE1_VERSION):
+            doc["version"] not in (VERSION, STAGE3_VERSION, STAGE2_VERSION, STAGE1_VERSION):
         raise invalid("not an export of this service")
     data = doc["state"]
     if not isinstance(data, dict):
         raise invalid("document: state must be an object")
     stage1 = doc["version"] == STAGE1_VERSION
     stage2 = doc["version"] == STAGE2_VERSION
+    stage3 = doc["version"] == STAGE3_VERSION
     v.obj(data, ("_log", "_reset") + (STAGE1_SECTIONS if stage1 else
-                                      STAGE2_SECTIONS if stage2 else SECTIONS), where="state")
+                                      STAGE2_SECTIONS if stage2 else
+                                      STAGE3_SECTIONS if stage3 else SECTIONS), where="state")
     if not isinstance(data["_log"], list):
         raise invalid("document: _log must be a list")
     sections = {k: val for k, val in data.items() if k not in ("_log", "_reset")}
@@ -191,8 +200,10 @@ def import_document(raw: bytes, previous=None, replies=None) -> State:
                 _fail("the snapshot is not what the log leads to")
             state.floor = state.highest_day
         else:
+            # A stage-3 export (version 4) has no stage-4 row; reads of what was known and
+            # scans start at the highest day it records (stage-4 "Upgrades").
             state = replay(data["_reset"], data["_log"], texts, verify=True,
-                           previous=previous, replies=replies)
+                           previous=previous, replies=replies, newest_era=3 if stage3 else 4)
             floor = data["floor"]
             # The floor is 0, or the highest day of the stage-2 document the history came
             # from (then it has era-2 rows, or only era-1 rows from that document).
@@ -200,7 +211,7 @@ def import_document(raw: bytes, previous=None, replies=None) -> State:
             if not v.is_int(floor) or floor not in ((legacy,) if state.has_era2 else (0, legacy)):
                 _fail("the read floor is not what the history allows")
             state.floor = floor
-            if sections_text(capture(state)) != claimed[1:-1]:
+            if sections_text(capture(state, layout=3 if stage3 else 4)) != claimed[1:-1]:
                 _fail("the snapshot is not what the log leads to")
         return state
     except ApiError as err:
@@ -270,6 +281,8 @@ def replay(reset, entries, texts=None, verify=True, previous=None, replies=None,
         if entry[5] < 3:
             state.legacy_high = state.highest_day
             state.has_era2 = state.has_era2 or entry[5] == 2
+        if entry[5] < 4:        # rows of an older export: no scan or `known` before its end
+            state.scan_floor = state.highest_day
     state.rules = 4
     state.plan_work.pop("output", None)
     return state
