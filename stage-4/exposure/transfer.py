@@ -243,7 +243,7 @@ def stage1_sections(state: State) -> dict:
         "changes": [json.loads(text) for text in state.change_texts],
         "releases": sorted([plain(package), text, state.release_day[(package, key)]]
                            for (package, key), text in state.release_text.items()),
-        "advisories": [without_ecosystem(state.advisories[a].to_json())
+        "advisories": [without_ecosystem(state.advisories[a].to_json(False))
                        for a in sorted(state.advisories)],
         "exposures": [[dep_id, adv_id, e.opened_day, e.fix_by]
                       for dep_id in state.deployment_order
