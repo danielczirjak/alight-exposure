@@ -281,8 +281,8 @@ def replay(reset, entries, texts=None, verify=True, previous=None, replies=None,
         if entry[5] < 3:
             state.legacy_high = state.highest_day
             state.has_era2 = state.has_era2 or entry[5] == 2
-        if entry[5] < 4:        # rows of an older export: no scan or `known` before its end
-            state.scan_floor = state.highest_day
+        if 2 <= entry[5] < 4:   # rows of a stage-2 or -3 export: no scan or `known` before
+            state.scan_floor = state.highest_day    # its end (a stage-1 one keeps the 14 days)
     state.rules = 4
     state.plan_work.pop("output", None)
     return state

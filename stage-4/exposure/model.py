@@ -667,6 +667,19 @@ class State:
                         found[adv_id] = exposure
         return found, (packages, parsed, cut)
 
+    def _known_moved(self, dep: Deployment, day: int, cut: int) -> list:
+        """The advisories whose pair with `dep` can read differently at `day` as known before
+        request `cut`: those on a package whose version a left-out scan (accepted from `cut`
+        on, dated `day` or earlier) changed from the scan just before it. Leaving out scans
+        that change nothing of a package leaves its versions the same in both views."""
+        keys = set()
+        for at, scan in enumerate(dep.scans):
+            if scan[1] >= cut and scan[0] <= day:
+                before = dep.scans[at - 1][3] if at else {}
+                keys.update(k for k in set(scan[3]) | set(before)
+                            if scan[3].get(k) != before.get(k))
+        return sorted({a for key in keys for a in self.advs_by_package.get(key, ())})
+
     def _tally(self, totals, sign, dep_id, crit, found, day, cut):
         """Add (sign 1) or take away (-1) these open exposures' part of a summary."""
         for exposure in found:
@@ -681,29 +694,36 @@ class State:
 
     def known_summary(self, day: int, cut: int, encode) -> bytes:
         """The summary of `day` < highest_day as known before request `cut`: the summary of
-        the day as known now, with what differs taken back: the affected deployments, and
-        exposures of advisories flagged from `cut` on."""
+        the day as known now, with what differs taken back: the pairs a left-out scan can
+        move, and exposures of advisories flagged from `cut` on."""
         held = self.known_cache.get((day, cut))
         if held is None:
             now = json.loads(self.past_summary(day, encode))
             totals = [now["open_exposures"], now["overdue"], now["exploited_open"], now["risk"]]
             affected = self.known_affected(day, cut)
+            moved = {}      # deployment id -> advisories re-walked for it
             for dep_id in sorted(affected):
                 dep = self.deployments[dep_id]
                 crit = dep.as_of(day)[0]
-                self._tally(totals, -1, dep_id, crit, self.open_as_of(dep_id, day).values(),
-                            day, None)
-                found, _view = self.known_open(dep, day, cut, affected=affected)
-                self._tally(totals, 1, dep_id, crit, found.values(), day, cut)
+                pairs = self.pairs.get(dep_id, {})
+                kept = [scan for scan in dep.scans if scan[1] < cut]
+                moved[dep_id] = set(self._known_moved(dep, day, cut))
+                for adv_id in sorted(moved[dep_id]):
+                    adv = self.advisories[adv_id]
+                    now = [e for e in pairs.get(adv_id, ()) if e.open_at(day)]
+                    then = [e for e in self.walk(kept, adv, cut) if e.open_at(day)]
+                    self._tally(totals, -1, dep_id, crit, now, day, None)
+                    self._tally(totals, 1, dep_id, crit, then, day, cut)
             at = bisect.bisect_left(self.flag_seqs, (cut,))
             for _seq, adv_id in self.flag_seqs[at:]:
                 adv = self.advisories[adv_id]
                 if adv.exploited_day > day:
                     continue
                 for dep_id in sorted(self.deps_ever.get(adv.key, ())):
-                    if dep_id in affected:
-                        continue
-                    exposure = self.open_as_of(dep_id, day).get(adv_id)
+                    if adv_id in moved.get(dep_id, ()):
+                        continue        # re-walked above, with the flag as known
+                    exposure = next((e for e in self.pairs.get(dep_id, {}).get(adv_id, ())
+                                     if e.open_at(day)), None)
                     if exposure is not None:
                         crit = self.deployments[dep_id].as_of(day)[0]
                         self._tally(totals, -1, dep_id, crit, [exposure], day, None)
@@ -774,42 +794,59 @@ class State:
         return out
 
     def _rederive(self, dep: Deployment, adv_ids):
-        """Re-derive the pairs of `dep` with these advisories, then its interval lists."""
-        if not adv_ids:
-            return
-        dep_id = dep.deployment_id
-        current = self.exposures.setdefault(dep_id, {})
-        pairs = self.pairs.setdefault(dep_id, {})
+        """Re-derive the pairs of `dep` with these advisories."""
+        changed = False
         for adv_id in adv_ids:
-            found = self.walk(dep.scans, self.advisories[adv_id])
-            if found:
-                pairs[adv_id] = found
-            else:
-                pairs.pop(adv_id, None)
-            if found and found[-1].closed_day is None:
-                current[adv_id] = found[-1]
-            else:
-                current.pop(adv_id, None)
-        mine = sorted((e for held in pairs.values() for e in held),
-                      key=lambda e: (e.opened_day, e.advisory_id))
-        self._set_intervals(dep_id, mine)
-        self._bump_deployment(dep_id)
+            adv = self.advisories[adv_id]
+            changed |= self._replace_pair(dep.deployment_id, adv, self.walk(dep.scans, adv))
+        if changed:
+            self._bump_deployment(dep.deployment_id)
 
-    def _set_intervals(self, dep_id, mine):
-        if mine:
-            self.intervals[dep_id] = mine
+    def _replace_pair(self, dep_id: str, adv: Advisory, found: list) -> bool:
+        """Put the newly derived intervals of one pair in place of the old ones: the common
+        prefix is kept, only the differing tail leaves and enters the deployment's sorted
+        interval lists (no re-sort). Returns whether anything changed."""
+        adv_id = adv.advisory_id
+        pairs = self.pairs.setdefault(dep_id, {})
+        old = pairs.get(adv_id, ())
+        same = 0
+        while same < len(old) and same < len(found) and \
+                old[same].opened_day == found[same].opened_day and \
+                old[same].closed_day == found[same].closed_day:
+            same += 1
+        if same == len(old) == len(found):
+            return False
+        gone, new = old[same:], found[same:]
+        merged = list(old[:same]) + new
+        if merged:
+            pairs[adv_id] = merged
         else:
-            self.intervals.pop(dep_id, None)
-        for key in [k for k in self.intervals_eco if k[0] == dep_id]:
-            del self.intervals_eco[key]
-        for exposure in mine:
-            self.intervals_eco.setdefault((dep_id, exposure.adv.ecosystem), []).append(exposure)
+            pairs.pop(adv_id, None)
+        order = lambda e: (e.opened_day, e.advisory_id)  # noqa: E731
+        for lists, key in ((self.intervals, dep_id), (self.intervals_eco, (dep_id, adv.ecosystem))):
+            held = lists.setdefault(key, [])
+            for exposure in gone:
+                held.remove(exposure)
+            for exposure in new:
+                bisect.insort(held, exposure, key=order)
+        current = self.exposures.setdefault(dep_id, {})
+        if merged and merged[-1].closed_day is None:
+            current[adv_id] = merged[-1]
+        else:
+            current.pop(adv_id, None)
+        return True
 
-    def _advisory_moved(self, adv: Advisory):
-        """The advisory has a new version: re-derive it on every deployment that ran it."""
+    def _advisory_moved(self, adv: Advisory, ranges_moved=True):
+        """The advisory has a new version. New ranges (or a withdrawal, or publication)
+        re-derive its pair on every deployment that ran its package; a new severity alone
+        changes no interval, only the fix_by of its open exposures."""
         self._bump_package(adv.key)
-        for dep_id in sorted(self.deps_ever.get(adv.key, ())):
-            self._rederive(self.deployments[dep_id], [adv.advisory_id])
+        adv_id = adv.advisory_id
+        for dep_id in self.deps_ever.get(adv.key, ()):
+            changed = ranges_moved and self._replace_pair(
+                dep_id, adv, self.walk(self.deployments[dep_id].scans, adv))
+            if changed or adv_id in self.exposures.get(dep_id, ()):
+                self._bump_deployment(dep_id)
 
     def publish(self, adv: Advisory):
         """A new advisory opens exposures on every deployment already running an affected version."""
@@ -820,7 +857,7 @@ class State:
 
     def amend(self, adv: Advisory, day: int, ranges_json, severity):
         adv.amend(day, self.seq(), ranges_json, severity)
-        self._advisory_moved(adv)
+        self._advisory_moved(adv, ranges_json is not None)
 
     def withdraw(self, adv: Advisory, day: int):
         adv.withdraw(day, self.seq())
