@@ -65,11 +65,13 @@ class Service:
             else DEFAULT_POLICY
 
     def _load(self) -> State:
-        reset_text, entries = self.store.load()
+        reset_text, entries, floor = self.store.load()
         if reset_text is None:
             return State()
-        return transfer.replay(json.loads(reset_text), [json.loads(e) for e in entries],
-                               entries, verify=False)
+        state = transfer.replay(json.loads(reset_text), [json.loads(e) for e in entries],
+                                entries, verify=False)
+        state.floor = floor
+        return state
 
     def _plan(self, state, day, slots):
         return POLICIES[self.policy](state, day, slots)
@@ -114,7 +116,7 @@ class Service:
         """Make `state` the service's state: durable first, then visible, under the lock."""
         with self.lock:
             try:
-                self.store.replace(reset_text, state.log)
+                self.store.replace(reset_text, state.log, state.floor)
             except Exception:
                 self.state = self._load()
                 raise

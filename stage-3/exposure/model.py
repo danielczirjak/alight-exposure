@@ -189,6 +189,8 @@ class State:
         self.requires_json = {}     # (package, order key) -> requires as released
         self.intervals = {}         # deployment id -> [Exposure], every interval, in order
         self.floor = 0              # the earliest day `as_of` may read (stage-2 import)
+        self.legacy_high = 0        # the highest day after the last row of an older export
+        self.has_era2 = False       # whether the log holds rows of a stage-2 export
         self.rules = 3              # the stage whose rules decide requests (replay of old rows)
         self.advisories = {}        # id -> Advisory
         self.advs_by_package = {}   # package -> list of advisory ids

@@ -26,10 +26,11 @@ class Store:
         self.db.executescript(SCHEMA)
 
     def load(self):
-        """(reset body text or None, [log entry text, ...] in order)."""
+        """(reset body text or None, [log entry text, ...] in order, read floor)."""
         row = self.db.execute("SELECT v FROM meta WHERE k='reset'").fetchone()
+        floor = self.db.execute("SELECT v FROM meta WHERE k='floor'").fetchone()
         entries = [r[0] for r in self.db.execute("SELECT entry FROM log ORDER BY seq")]
-        return (row[0] if row else None), entries
+        return (row[0] if row else None), entries, (int(floor[0]) if floor else 0)
 
     def append(self, entry: str):
         db = self.db
@@ -42,13 +43,15 @@ class Store:
                 db.execute("ROLLBACK")
             raise
 
-    def replace(self, reset_text: str, entries):
-        """Replace everything in one transaction (reset and import)."""
+    def replace(self, reset_text: str, entries, floor: int = 0):
+        """Replace everything in one transaction (reset and import). `floor` is the earliest
+        day a read of the past may ask for (stage 3: after importing a stage-2 export)."""
         db = self.db
         db.execute("BEGIN IMMEDIATE")
         try:
             db.execute("DELETE FROM log")
             db.execute("INSERT OR REPLACE INTO meta VALUES ('reset', ?)", (reset_text,))
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('floor', ?)", (str(floor),))
             db.executemany("INSERT INTO log (seq, entry) VALUES (?, ?)",
                            ((i, e) for i, e in enumerate(entries, 1)))
             db.execute("COMMIT")
