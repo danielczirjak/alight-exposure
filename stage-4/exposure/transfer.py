@@ -304,7 +304,9 @@ class _PlanCheck:
     def verify(self, state, day, slots, rows, era=2):
         eligible = tuple((name, dep.parsed) for name, dep in state.deployments.items()
                          if dep.in_window(day) and not state.is_frozen(name, day))
-        key = (era, slots, eligible, state.pkg_version.copy(), rows)
+        # Stage 4: what rule 4 counts also depends on the acceptances covering the day.
+        key = (era, day, slots, eligible, state.pkg_version.copy(), len(state.acceptance_texts),
+               rows)
         if self.key != key:
             check_plan(state, day, slots, rows, stage3=era >= 3)
             self.key = key
