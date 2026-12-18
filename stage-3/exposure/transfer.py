@@ -236,11 +236,12 @@ def replay(reset, entries, texts=None, verify=True, previous=None, replies=None)
             if not isinstance(entry, list) or len(entry) != 7:
                 _fail("a log entry is not [caller, key, path, body, status, era, payload]")
             era = entry[5]
-            if not v.is_int(era) or era not in (1, 2) or era < last_era:
+            if not v.is_int(era) or era not in (1, 2, 3) or era < last_era:
                 _fail("invalid or out-of-order log era")
             last_era = era
         _replay_one(state, entry, None if texts is None else texts[index], verify,
                     plans, previous, replies)
+    state.rules = 3
     state.plan_work.pop("output", None)
     return state
 
@@ -293,7 +294,10 @@ def _replay_one(state: State, entry, text, verify: bool, plans, previous, replie
     operation, _roles = route
     if era == 1 and (operation not in STAGE1_OPERATIONS or _names_ecosystem(entry[3])):
         _fail(f"{path} with key {key!r} is not a request stage 1 accepts")
-    plan_row = era == 2 and path == "/plans" and status == ops.CREATED
+    # A row is decided by the rules of the stage that answered it (stage 1 and 2: no
+    # `requires`, answers without it).
+    state.rules = 3 if era == 3 else 2
+    plan_row = era >= 2 and path == "/plans" and status == ops.CREATED
     known = previous.get(text) if plan_row and previous and text is not None else None
 
     def recorded_plan(plan_state, day, slots):
@@ -313,7 +317,7 @@ def _replay_one(state: State, entry, text, verify: bool, plans, previous, replie
 
     body, decide = operation(state, caller, segs, lambda: entry[3], recorded_plan)
     kept = payload.encode("utf-8") if era == 1 else None
-    compacted = payload[1] if not verify and era == 2 and isinstance(payload, list) and len(payload) == 2 \
+    compacted = payload[1] if not verify and era >= 2 and isinstance(payload, list) and len(payload) == 2 \
         else None
     got_status, data, recorded = ops.execute(state, caller, key, path, body, decide, encode,
                                              era, kept, text, compacted, known)

@@ -69,6 +69,33 @@ def ranges_in(ecosystem: str, value):
             raise invalid("introduced must be older than fixed")
 
 
+def requires_in(ecosystem: str, own: str, value):
+    """Stage-3 "Requirements": up to 10 entries of exactly `package` and `range`, each naming
+    another package of the release's ecosystem at most once, with a range as in §3. Returns
+    ([(name, low key, high key)], the entries as given)."""
+    if not isinstance(value, list) or len(value) > 10:
+        raise invalid("requires must be a list of at most 10 requirements")
+    parsed, given, names = [], [], set()
+    for item in value:
+        v.obj(item, ("package", "range"), where="requirement")
+        name = v.package(item["package"])
+        if name == own:
+            raise invalid("a release cannot require its own package")
+        if name in names:
+            raise invalid(f"requires names {name} twice")
+        names.add(name)
+        bounds = v.obj(item["range"], ("introduced", "fixed"), where="range")
+        low = None if bounds["introduced"] is None else version_in(
+            ecosystem, bounds["introduced"], "introduced")
+        high = None if bounds["fixed"] is None else version_in(ecosystem, bounds["fixed"], "fixed")
+        if low is not None and high is not None and not low < high:
+            raise invalid("introduced must be older than fixed")
+        parsed.append((name, low, high))
+        given.append({"package": name, "range": {"introduced": bounds["introduced"],
+                                                 "fixed": bounds["fixed"]}})
+    return parsed, given
+
+
 def _named(ecosystem, name):
     """How a refusal names a package: as stage 1 did for plain."""
     return name if ecosystem == "plain" else f"{ecosystem} {name}"
@@ -77,20 +104,28 @@ def _named(ecosystem, name):
 # ---------- operations: (state, caller, path segments, read_body, plan_source) ----------
 
 def post_release(state, caller, segs, read_body, plan_source):
-    body = v.obj(read_body(), ("package", "version", "day"), ("ecosystem",))
+    # Before stage 3 (replayed rows of an older export) a release had no `requires`: such a
+    # field was refused, and the answer did not show it.
+    current = state.rules >= 3
+    body = v.obj(read_body(), ("package", "version", "day"),
+                 ("ecosystem", "requires") if current else ("ecosystem",))
     ecosystem = ecosystem_of(body)
     name = v.package(body["package"])
     key = version_in(ecosystem, body["version"])
     text = body["version"]
     v.day(body["day"])
+    requires, given = requires_in(ecosystem, name, body["requires"]) if "requires" in body \
+        else ([], [])
     package = (ecosystem, name)
 
     def decide(day):
         if state.released(package, key) is not None:
             raise ApiError(409, "already_released", f"{_named(ecosystem, name)} {text} is released")
-        state.add_release(package, key, text, day)
-        return CREATED, {"release": {"ecosystem": ecosystem, "package": name, "version": text,
-                                     "day": day}}
+        state.add_release(package, key, text, day, requires, given)
+        release = {"ecosystem": ecosystem, "package": name, "version": text, "day": day}
+        if current:
+            release["requires"] = given
+        return CREATED, {"release": release}
     return body, decide
 
 
@@ -311,7 +346,7 @@ def _plan_answer(state, plan, compacted):
 
 
 def execute(state: State, caller: str, key: str, path: str, body: dict, decide, encode,  # pylint: disable=too-many-arguments
-            era=2, kept=None, text=None, compacted=None, known_plan=None):
+            era=3, kept=None, text=None, compacted=None, known_plan=None):
     """Repeated key, stale_time, then `decide`. Returns (status, answer bytes, recorded). A
     response from this step on is remembered and appended to the log. For an era-1 row
     (replayed from a stage-1 export) `kept` is stage 1's answer: it is what is remembered and
@@ -334,9 +369,9 @@ def execute(state: State, caller: str, key: str, path: str, body: dict, decide, 
     plan_made = path == "/plans" and status == CREATED
     if plan_made and known_plan is not None:
         data, answer_hash = known_plan
-        state.record(caller, key, path, body, digest, status, data, 2, [answer_hash], text)
+        state.record(caller, key, path, body, digest, status, data, era, [answer_hash], text)
         return status, data, True
-    if plan_made and era == 2:
+    if plan_made and era >= 2:
         data, compacted = _plan_answer(state, answer["plan"], compacted)
     else:
         data = encode(answer)
@@ -349,7 +384,7 @@ def execute(state: State, caller: str, key: str, path: str, body: dict, decide, 
         payload = [hashlib.sha256(data).hexdigest()]
         if plan_made:
             payload.append(compacted)
-        state.record(caller, key, path, body, digest, status, data, 2, payload, text)
+        state.record(caller, key, path, body, digest, status, data, era, payload, text)
     return status, data, True
 
 
