@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Exposure · operations dashboard</title>
+  <link rel="stylesheet" href="/dashboard/app.css">
+</head>
+<body>
+  <header class="bar">
+    <h1>Exposure</h1>
+    <p class="subtitle">Operations dashboard</p>
+  </header>
+
+  <main>
+    <form id="access" class="panel access" autocomplete="off" novalidate>
+      <label for="token">Ops token</label>
+      <div class="access-row">
+        <input id="token" data-testid="dashboard-token" type="text" autocomplete="off"
+               spellcheck="false" autocapitalize="off" placeholder="Paste the ops token"
+               aria-describedby="token-help">
+        <button id="open" data-testid="dashboard-open" type="submit">Open</button>
+        <button id="refresh" data-testid="dashboard-refresh" type="button">Refresh</button>
+      </div>
+      <div class="filter">
+        <label for="ecosystem">Ecosystem</label>
+        <select id="ecosystem" data-testid="exposures-ecosystem">
+          <option value="">All ecosystems</option>
+          <option value="plain">plain</option>
+          <option value="wren">wren</option>
+          <option value="heron">heron</option>
+          <option value="crane">crane</option>
+        </select>
+      </div>
+      <p id="token-help" class="help">The token is sent only to this service, exactly as typed.</p>
+    </form>
+
+    <p id="status" class="status" role="status" aria-live="polite">Enter the ops token and open the dashboard.</p>
+    <div id="error" data-testid="dashboard-error" class="message error" role="alert" hidden></div>
+    <div id="failure" data-testid="dashboard-failure" class="message failure" role="alert" hidden></div>
+
+    <section id="fleet" class="fleet" hidden aria-labelledby="summary-title">
+      <h2 id="summary-title" class="visually-hidden">Fleet summary</h2>
+      <dl class="summary">
+        <div class="tile"><dt>Day</dt><dd data-testid="summary-day" id="summary-day"></dd></div>
+        <div class="tile"><dt>Open exposures</dt><dd data-testid="summary-open-exposures" id="summary-open-exposures"></dd></div>
+        <div class="tile"><dt>Overdue</dt><dd data-testid="summary-overdue" id="summary-overdue"></dd></div>
+        <div class="tile"><dt>Exploited and open</dt><dd data-testid="summary-exploited-open" id="summary-exploited-open"></dd></div>
+        <div class="tile risk"><dt>Risk</dt><dd data-testid="summary-risk" id="summary-risk"></dd></div>
+      </dl>
+
+      <div class="panel list">
+        <div class="list-head">
+          <h2>Open exposures</h2>
+        </div>
+        <div class="table" role="table" aria-label="Open exposures">
+          <div class="row head" role="row">
+            <span role="columnheader">Deployment</span>
+            <span role="columnheader">Advisory</span>
+            <span role="columnheader">Package</span>
+            <span role="columnheader">Version</span>
+            <span role="columnheader">Fix by</span>
+            <span role="columnheader">State</span>
+          </div>
+          <div id="exposures" data-testid="exposures" role="rowgroup"></div>
+        </div>
+        <p id="empty" class="note" hidden>No open exposures in this view.</p>
+        <p id="cut" class="note" hidden>Showing the first 50 exposures in deployment order.</p>
+      </div>
+    </section>
+  </main>
+  <script src="/dashboard/app.js"></script>
+</body>
+</html>

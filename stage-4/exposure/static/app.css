@@ -1,0 +1,68 @@
+/* Exposure operations dashboard. System fonts only; nothing loads from another host. */
+:root {
+  --ink: #1d2433; --muted: #5b6475; --line: #dde2ea; --page: #f5f7fa; --panel: #fff;
+  --accent: #2357c6; --open: #2f7d4f; --overdue: #b45309; --exploited: #b42318;
+  --error-bg: #fdecec; --failure-bg: #fff4e5;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--ink); background: var(--page);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.bar { background: var(--ink); color: #fff; padding: 14px 24px; display: flex;
+       align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.bar h1 { margin: 0; font-size: 1.25rem; }
+.bar .subtitle { margin: 0; color: #c7cdd8; font-size: .95rem; }
+main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 40px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+.access label { font-weight: 600; display: block; margin-bottom: 6px; }
+.access-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.access-row input { flex: 1 1 260px; min-width: 0; font: inherit; padding: 9px 10px;
+                    border: 1px solid #b8c0cc; border-radius: 6px; }
+button { font: inherit; padding: 9px 16px; border-radius: 6px; border: 1px solid var(--accent);
+         background: var(--accent); color: #fff; cursor: pointer; }
+button[type="button"] { background: #fff; color: var(--accent); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px solid #93b4f5; outline-offset: 2px; }
+.help { margin: 8px 0 0; color: var(--muted); font-size: .85rem; }
+.status { margin: 14px 2px; color: var(--muted); min-height: 1.4em; }
+.status.busy::before { content: ""; display: inline-block; width: .8em; height: .8em; margin-right: .5em;
+                       border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%;
+                       animation: spin .8s linear infinite; vertical-align: -1px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.message { border-radius: 8px; padding: 12px 14px; margin: 0 0 14px; }
+.error { background: var(--error-bg); border: 1px solid #f3b4b4; }
+.failure { background: var(--failure-bg); border: 1px solid #f5c784; }
+.summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin: 0 0 18px; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.tile dt { color: var(--muted); font-size: .85rem; }
+.tile dd { margin: 4px 0 0; font-size: 1.4rem; font-weight: 650; font-variant-numeric: tabular-nums;
+           overflow-wrap: anywhere; }
+.tile.risk dd { color: var(--exploited); }
+.list-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+             margin-bottom: 10px; }
+.list-head h2 { margin: 0; font-size: 1.1rem; }
+.filter { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.access .filter label { display: inline; margin: 0; font-weight: 600; }
+.filter select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #b8c0cc; }
+.row { display: grid; grid-template-columns: 1.1fr 1.1fr 1.4fr 1fr .8fr .8fr; gap: 10px;
+       padding: 9px 6px; border-bottom: 1px solid var(--line); align-items: center; }
+.row.head { color: var(--muted); font-size: .82rem; font-weight: 600; }
+.row span { overflow-wrap: anywhere; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9rem; }
+.state { font-weight: 600; }
+.state.open { color: var(--open); } .state.overdue { color: var(--overdue); }
+.state.exploited { color: var(--exploited); }
+.note { color: var(--muted); margin: 12px 4px 0; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+[hidden] { display: none !important; }
+
+@media (max-width: 900px) {
+  .summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  main { padding: 14px 12px 32px; }
+  .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .row.head { display: none; }
+  .row { grid-template-columns: 1fr 1fr; gap: 4px 12px; padding: 12px 4px; }
+  .row span::before { content: attr(data-label); display: block; color: var(--muted); font-size: .75rem; }
+}
