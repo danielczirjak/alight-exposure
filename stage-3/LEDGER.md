@@ -13,6 +13,7 @@ Second run (lead, builder, verifier, reviewer, auditor), clock 07:13–08:28 UTC
 e3859d4 (area 5): reviewer accepted D18–D23, D25, D43–D45 (two-client example at 2/3/1000 slots, 7 forged illegal plans refused, world_3 seeds 501–505 over three profiles audited, default 43–66% lower loss). Rejected D24/D46: joint_set gives up after 50,000 breadth-first sets, so 5 clients × 30 releases leaves an exposure closable but unplanned (plan []).
 1966971 (D3 fix 61ed8e4): reviewer cleared D3 locally (50 past summaries after a write 0.002 s, empty filtered past reads 0.003 s, 500-row past pages 0.356 s; kept summaries never change, audit of 70 days on two seeds). Container timing is part of the final isolated run.
 9f2092b: reviewer cleared D24/D46 (deepjoint3.py 27/27, 300 deep deployments planned in 0.023 s default / 0.311 s starting; world_3 seeds 701–703 audited in both modes).
+128782b (fail-first pruning): reviewer accepted; D24/D46 stay verified, default no-solution search 0.001 s up to 20 clients; world_3 seeds 801–803 audited in both modes, default 33–63% lower loss.
 
 | # | Source | Requirement | Owner | State |
 |---|---|---|---|---|
