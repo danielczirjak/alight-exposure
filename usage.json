@@ -1,0 +1,42 @@
+{
+  "workspace": "/Users/danielczirjak/alight-run",
+  "sessions": 10,
+  "models": {
+    "claude-opus-5-5": {
+      "input": 1422,
+      "cache_write": 2837174,
+      "cache_read": 253096818,
+      "output": 649908,
+      "first": "2026-12-16T16:00:23.437Z",
+      "last": "2026-12-16T21:07:29.185Z",
+      "sessions": 2
+    },
+    "claude-sonnet-5-5": {
+      "input": 616,
+      "cache_write": 2160735,
+      "cache_read": 101713584,
+      "output": 522564,
+      "first": "2026-12-16T16:04:41.232Z",
+      "last": "2026-12-16T21:06:50.083Z",
+      "sessions": 2
+    },
+    "claude-fable-5-2": {
+      "input": 714,
+      "cache_write": 1389801,
+      "cache_read": 65578823,
+      "output": 359746,
+      "first": "2026-12-16T16:05:13.280Z",
+      "last": "2026-12-16T21:06:45.313Z",
+      "sessions": 1
+    },
+    "gpt-6.3-astra": {
+      "input": 4595106,
+      "cache_write": 0,
+      "cache_read": 195922764,
+      "output": 396498,
+      "first": "2026-12-17T00:29:36.996Z",
+      "last": "2026-12-17T15:26:10.375Z",
+      "sessions": 5
+    }
+  }
+}
