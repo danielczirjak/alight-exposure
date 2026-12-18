@@ -188,6 +188,11 @@ class State:
         self.requires = {}          # (package, order key) -> [(name, low key, high key)]
         self.requires_json = {}     # (package, order key) -> requires as released
         self.intervals = {}         # deployment id -> [Exposure], every interval, in order
+        self.intervals_eco = {}     # (deployment id, ecosystem) -> [Exposure], in order
+        # Summaries of days before the highest accepted day never change again (no request
+        # may have an earlier day): kept, as answer bytes, once a sweep has made them.
+        self.past_summaries = {}    # day -> summary answer bytes
+        self.past_through = 0       # every day before this one is in past_summaries
         self.floor = 0              # the earliest day `as_of` may read (stage-2 import)
         self.legacy_high = 0        # the highest day after the last row of an older export
         self.has_era2 = False       # whether the log holds rows of a stage-2 export
@@ -365,33 +370,88 @@ class State:
         """The oldest release newer than `running`, not yanked, outside every range of `adv`."""
         return self.package_index(adv.key).closing(adv.advisory_id, running)
 
-    def summary_as_of(self, day: int) -> dict:
-        """The summary as it stood at the end of `day` (stage-3 "Reading the past")."""
-        count = overdue = exploited = risk = 0
+    def past_summary(self, day: int, encode) -> bytes:
+        """The summary answer as it stood at the end of `day` < highest_day (final)."""
+        found = self.past_summaries.get(day)
+        if found is None:
+            for past, summary in self._sweep().items():
+                self.past_summaries[past] = encode(summary)
+            self.past_through = self.highest_day
+            found = self.past_summaries[day]
+        return found
+
+    def _sweep(self) -> dict:
+        """The summaries of every day from past_through to highest_day - 1, in one pass over
+        the exposure intervals: each interval adds its weight to the days it was open, in
+        pieces between the days its weight changes (overdue from fix_by + 1, exploited from
+        exploited_day, the deployment's criticality changes), through difference arrays."""
+        low, high = self.past_through, self.highest_day - 1
+        if low > high:
+            return {}
+        size = high - low + 2
+        count, overdue, exploited, risk = [0] * size, [0] * size, [0] * size, [0] * size
         advisories = self.advisories
         for dep_id, intervals in self.intervals.items():
-            crit = None
+            dep = self.deployments[dep_id]
+            history, history_days = dep.history, dep.history_days
+            change_days, crits = [], []
+            for at, entry in zip(history_days, history):
+                if not crits or entry[0] != crits[-1]:
+                    change_days.append(at)
+                    crits.append(entry[0])
+            steady = len(crits) == 1
             for exposure in intervals:
-                if not exposure.open_at(day):
+                start = exposure.opened_day if exposure.opened_day > low else low
+                closed = exposure.closed_day
+                end = high if closed is None or closed - 1 > high else closed - 1
+                if start > end:
                     continue
-                if crit is None:
-                    crit = self.deployments[dep_id].as_of(day)[0]
                 adv = advisories[exposure.advisory_id]
-                weight = crit * adv.severity
-                if adv.exploited_day is not None and adv.exploited_day <= day:
-                    exploited += 1
-                    weight *= 10
-                if day > exposure.fix_by:
-                    overdue += 1
-                    weight *= 5
-                count += 1
-                risk += weight
-        return {"day": day, "open_exposures": count, "overdue": overdue,
-                "exploited_open": exploited, "risk": risk}
+                severity, flagged, late = adv.severity, adv.exploited_day, exposure.fix_by + 1
+                cuts = {start, end + 1}
+                if start < late <= end:
+                    cuts.add(late)
+                if flagged is not None and start < flagged <= end:
+                    cuts.add(flagged)
+                if not steady:
+                    cuts.update(d for d in change_days if start < d <= end)
+                cuts = sorted(cuts)
+                for first, after in zip(cuts, cuts[1:]):
+                    crit = crits[0] if steady else crits[bisect.bisect_right(change_days, first) - 1]
+                    weight = crit * severity
+                    i, j = first - low, after - low
+                    if flagged is not None and flagged <= first:
+                        weight *= 10
+                        exploited[i] += 1
+                        exploited[j] -= 1
+                    if first >= late:
+                        weight *= 5
+                        overdue[i] += 1
+                        overdue[j] -= 1
+                    count[i] += 1
+                    count[j] -= 1
+                    risk[i] += weight
+                    risk[j] -= weight
+        out = {}
+        totals = [0, 0, 0, 0]
+        for offset in range(size - 1):
+            totals[0] += count[offset]
+            totals[1] += overdue[offset]
+            totals[2] += exploited[offset]
+            totals[3] += risk[offset]
+            out[low + offset] = {"day": low + offset, "open_exposures": totals[0],
+                                 "overdue": totals[1], "exploited_open": totals[2],
+                                 "risk": totals[3]}
+        return out
 
-    def open_as_of(self, dep_id: str, day: int) -> dict:
-        """{advisory id: Exposure} of the deployment open at the end of `day`."""
-        return {e.advisory_id: e for e in self.intervals.get(dep_id, ()) if e.open_at(day)}
+    def open_as_of(self, dep_id: str, day: int, ecosystem=None) -> dict:
+        """{advisory id: Exposure} of the deployment open at the end of `day` (only those of
+        `ecosystem` when given)."""
+        intervals = self.intervals.get(dep_id) if ecosystem is None else \
+            self.intervals_eco.get((dep_id, ecosystem))
+        if not intervals or intervals[0].opened_day > day:     # opened in day order
+            return {}
+        return {e.advisory_id: e for e in intervals if e.open_at(day)}
 
     def summary(self) -> dict:
         day = self.highest_day
@@ -442,6 +502,7 @@ class State:
     def _open(self, dep_id: str, adv: Advisory, day: int):
         exposure = Exposure(day, day + fix_by_delta(adv.severity), adv.advisory_id)
         self.intervals.setdefault(dep_id, []).append(exposure)
+        self.intervals_eco.setdefault((dep_id, adv.ecosystem), []).append(exposure)
         self.set_exposure(dep_id, adv.advisory_id, exposure)
 
     def publish(self, adv: Advisory):

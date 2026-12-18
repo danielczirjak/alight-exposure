@@ -335,9 +335,9 @@ class Service:
     def get_summary(self, req):
         self._caller(req, {"ops"})
         day = self._as_of(parse_qs(req.query, keep_blank_values=True))
-        if day is None:
+        if day is None or day == self.state.highest_day:     # the end of today is now
             return OK, self._cached("summary", lambda state: encode(state.summary()))
-        return OK, self._cached(("summary", day), lambda state: encode(state.summary_as_of(day)))
+        return OK, self.state.past_summary(day, encode)
 
 
 def page_exposures(state: State, dep_ids, after, limit, ecosystem=None, day=None) -> dict:
@@ -348,7 +348,8 @@ def page_exposures(state: State, dep_ids, after, limit, ecosystem=None, day=None
     out = []
     has_more = False
     for dep_id in dep_ids[start:]:
-        exposures = state.exposures.get(dep_id) if day is None else state.open_as_of(dep_id, day)
+        exposures = state.exposures.get(dep_id) if day is None else \
+            state.open_as_of(dep_id, day, ecosystem)
         if not exposures:
             continue
         adv_ids = sorted(exposures)
