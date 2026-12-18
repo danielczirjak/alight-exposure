@@ -276,10 +276,24 @@ class Service:
         adv = ops.path_advisory(self.state, req.segments[1])
         return OK, encode({"advisory": adv.to_json()})
 
+    def _as_of(self, params):
+        """The optional `as_of` (stage-3 "Reading the past"): a day from the read floor (0, or
+        the highest day of an imported stage-2 document) to the highest accepted day."""
+        if "as_of" not in params:
+            return None
+        values = params["as_of"]
+        text = values[0]
+        state = self.state
+        if len(values) != 1 or not (text.isascii() and text.isdigit()) or \
+                not state.floor <= int(text) <= state.highest_day:
+            raise invalid(f"as_of must be a day from {state.floor} to {state.highest_day}")
+        return int(text)
+
     def get_deployment(self, req):
         caller = self._caller(req, {"ops", "team"})
         dep = ops.path_deployment(self.state, caller, req.segments[1])
-        return OK, encode({"deployment": dep.to_json()})
+        day = self._as_of(parse_qs(req.query, keep_blank_values=True))
+        return OK, encode({"deployment": dep.to_json(day)})
 
     def get_exposures(self, req):
         caller = self._caller(req, {"ops", "team"})
@@ -304,6 +318,7 @@ class Service:
             if len(parts) != 2 or not all(v.ID_RE.fullmatch(p) for p in parts):
                 raise invalid("after must be <deployment_id>/<advisory_id>")
             after = (parts[0], parts[1])
+        day = self._as_of(params)
         state = self.state
         if "deployment_id" in params:
             only = ops.path_deployment(state, caller, params["deployment_id"][0])
@@ -313,22 +328,25 @@ class Service:
                        if team_caller(state.deployments[d].team_id) == caller]
         else:
             dep_ids = state.deployment_order
-        return OK, encode(page_exposures(state, dep_ids, after, limit, ecosystem))
+        return OK, encode(page_exposures(state, dep_ids, after, limit, ecosystem, day))
 
     def get_summary(self, req):
         self._caller(req, {"ops"})
-        return OK, self._cached("summary", lambda state: encode(state.summary()))
+        day = self._as_of(parse_qs(req.query, keep_blank_values=True))
+        if day is None:
+            return OK, self._cached("summary", lambda state: encode(state.summary()))
+        return OK, self._cached(("summary", day), lambda state: encode(state.summary_as_of(day)))
 
 
-def page_exposures(state: State, dep_ids, after, limit, ecosystem=None) -> dict:
+def page_exposures(state: State, dep_ids, after, limit, ecosystem=None, day=None) -> dict:
     """Open exposures ordered by the pair (deployment_id, advisory_id), strictly after `after`,
-    only of packages in `ecosystem` when one is given."""
+    only of packages in `ecosystem` when one is given; with `day`, those open at its end."""
     import bisect
     start = 0 if after is None else bisect.bisect_left(dep_ids, after[0])
     out = []
     has_more = False
     for dep_id in dep_ids[start:]:
-        exposures = state.exposures.get(dep_id)
+        exposures = state.exposures.get(dep_id) if day is None else state.open_as_of(dep_id, day)
         if not exposures:
             continue
         adv_ids = sorted(exposures)
@@ -343,7 +361,7 @@ def page_exposures(state: State, dep_ids, after, limit, ecosystem=None) -> dict:
             if len(out) == limit:
                 has_more = True
                 break
-            out.append(state.exposure_json(dep, adv_id, exposures[adv_id]))
+            out.append(state.exposure_json(dep, adv_id, exposures[adv_id], day))
         if has_more:
             break
     return {"exposures": out, "has_more": has_more}
