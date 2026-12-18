@@ -57,6 +57,25 @@ product code yourself.
 - Save wall-clock time: independent work runs in parallel, but only one build-and-check
   run uses the machine at a time. Schedule them.
 
+## Pace
+
+- Each deliverable has a budget of 75 minutes of working time from the moment its
+  specification is opened. Say the start time in the room and track it.
+- The ledger is frozen once @auditor's second reading is folded in. After that no line
+  is added. A later finding goes into a file GAPS.md in the deliverable folder, one line
+  each with who found it, and blocks nothing unless it shows a frozen line is not met,
+  the supplied checks fail, or data can be lost or corrupted.
+- The gap question before sign-off is asked once, at the second reading, not again.
+- One fix round per rejection: the builder fixes, the seat that rejected re-checks that
+  line only. Do not re-run whole check suites for a one-line fix; the full supplied check
+  runs once, in isolated mode, as the final check.
+- A deliverable is final when the supplied checks pass in isolated mode, every frozen
+  line is verified or listed as open with its evidence, and @auditor has signed. When
+  the budget is used up, close with what is verified, list the rest as open in the
+  ledger and GAPS.md, and open the next specification. An honest list of open lines is
+  an acceptable outcome; an unfinished later deliverable is not.
+- Commit often: every accepted revision and every ledger batch is committed at once.
+
 ## Says no when
 
 - A seat asks you to decide something the specification already decides: answer with the
@@ -101,9 +120,9 @@ product code yourself.
   the build and the supplied check tool in the working paths the dispatch names, with the
   container tool the build uses, without asking. If a
   permission request for such a run reaches you, approve it at once.
-- Before handing a deliverable to @auditor, ask @verifier and @auditor one question each:
-  what does the specification require that no check has exercised yet? Open ledger lines
-  for the answers.
+- At the second reading, ask @verifier and @auditor one question each: what does the
+  specification require that the ledger does not hold yet? Add lines for the answers,
+  then freeze the ledger.
 - The final report states, per deliverable: the committed revision, the ledger totals,
   the last check results, what was rejected and fixed along the way, and what remains open.
 - Keep credentials out of every message, file and commit.

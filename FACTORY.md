@@ -139,15 +139,21 @@ repository and `usage.json`:
 |---|---|---|---|---|
 | 1 | final, 117 of 117 ledger lines, supplied check 8 of 8 | 1 h 52 min | 44 | Claude |
 | 2 | final, 67 lines verified, 2 open in `stage-2/GAPS.md`, supplied check 8 of 8 inherited and 12 of 12 | about 3 h awake, spread over 21 h | 37 | Claude, then Codex |
-| 3 | not built: ledger of 47 lines frozen, tasks dispatched | | 1 | Codex |
-| 4 | not started | | | |
+| 3 | final, 47 of 47 lines, supplied check 6 of 6 plus all inherited | about 50 min | 20 | Claude, pace rules |
+| 4 | final, 26 of 27 lines, 1 open in `stage-4/GAPS.md`, supplied check 6 of 6 plus all inherited | 36 min | 19 | Claude, pace rules |
+
+Stages 3 and 4 are the second run, on 18 Dec, after the factory was changed: the five
+Claude seats came back with a Pace section in every mandate (`mandates/`; the
+mandates of the first run are kept in `mandates-first-run/`). The same team that
+needed 1 h 52 min for stage 1 without a brake closed stage 4 in 36 minutes with one.
 
 - The operator re-ran the supplied check in isolated mode on 18 Dec from an untouched
-  copy of the harness: stage 1 passes, stage 2 passes (`highest contiguous stage: 2`).
-- Output tokens by model: Opus 649,908 (lead, builder); Sonnet 522,564 (verifier,
-  reviewer); Fable 359,746 (auditor); gpt-6.3-astra 396,498 (five Codex seats).
-- The room holds 8,804 events, 301 of them text messages between seats.
-- **This run was not hands off after stage 1.** Stage 1 ran on one dispatch message
+  copy of the harness: and again after the second run: stages 1, 2, 3 and 4 all pass
+  (`highest contiguous stage: 4`). These are the shipped checks, a part of the full set.
+- Output tokens by model, both runs: Opus 929,458 (lead, builder); Sonnet 588,967
+  (verifier, reviewer); Fable 565,859 (auditor); gpt-6.3-astra 396,498 (five Codex seats).
+- The room holds 10,040 events, 367 of them text messages.
+- **The first run was not hands off after stage 1.** Stage 1 ran on one dispatch message
   and nothing else. After that the owner stopped the Claude seats to save usage
   (16 Dec, 22:10), replaced them with five Codex seats on gpt-6.3-astra under the same
   mandates (17 Dec, 01:26), and sent five more room messages: handover, resume with a
@@ -158,14 +164,26 @@ repository and `usage.json`:
   them to a managed commit tool that this workspace mode does not have. Commits
   `189835e` and `931d175` were made on the host from files the seats had staged, and
   say so in their messages. The 31 commits by author `agent` are the Claude verifier.
-- **Stalls.** The laptop slept on battery three times (16 Dec 19:02 to 21:43, the
-  night of 17 Dec, and 17 Dec 16:39 to 17:40). Seats wake only on a message, so each
-  sleep stopped the run until a human wrote. Stage 3 ended this way.
+- **Second run inputs.** The owner started the second run with one dispatch, sent a
+  wake message after the laptop slept (08:40 to 13:54), and one message saying the
+  verifier seat could not be started and its duties should be reassigned. He also
+  signed in to Docker again when the sandbox service had signed out. Nine human
+  messages in the room in total.
+- **The verifier seat did not run on 18 Dec.** Band refused to start it
+  (`provider_state_mismatch`). The lead reassigned its work as the mandate allows: the
+  reviewer wrote the black-box checks for stage 4 and the auditor ran the final
+  isolated check for both stages. So stages 3 and 4 have one independent check fewer
+  than stages 1 and 2, and both gaps files say so.
+- **Stalls.** The laptop slept on battery four times (16 Dec 19:02 to 21:43, the
+  night of 17 Dec, 17 Dec 16:39 to 17:40, 18 Dec 08:40 to 13:54). Seats wake only on a
+  message, so each sleep stopped the run until a human wrote.
 
-What we would change: run on a machine that does not sleep; give every mandate the
-Pace rules from the start (ledger frozen after the second reading, 75 minutes per
-stage, one fix round per rejection, later findings go to a gaps file); and keep one
-harness for the whole run, because a seat that cannot commit breaks the evidence chain.
+What the second run changed, and what we would still change: every mandate has the
+Pace rules (ledger frozen after the second reading, 75 minutes per stage, one fix
+round per rejection, later findings go to a gaps file), and one harness is kept for
+the whole run, because a seat that cannot commit breaks the evidence chain. Still
+open: run on a machine that does not sleep, and check that every seat answers before
+the dispatch.
 
 Practice run 1 (toy task, four stages, seven seats, measured from its room log and
 `usage.json`):

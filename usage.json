@@ -3,30 +3,30 @@
   "sessions": 10,
   "models": {
     "claude-opus-5-5": {
-      "input": 1422,
-      "cache_write": 2837174,
-      "cache_read": 253096818,
-      "output": 649908,
+      "input": 2094,
+      "cache_write": 5083828,
+      "cache_read": 359277642,
+      "output": 929458,
       "first": "2026-12-16T16:00:23.437Z",
-      "last": "2026-12-16T21:07:29.185Z",
+      "last": "2026-12-18T14:28:16.834Z",
       "sessions": 2
     },
     "claude-sonnet-5-5": {
-      "input": 616,
-      "cache_write": 2160735,
-      "cache_read": 101713584,
-      "output": 522564,
+      "input": 790,
+      "cache_write": 3237066,
+      "cache_read": 135766238,
+      "output": 588967,
       "first": "2026-12-16T16:04:41.232Z",
-      "last": "2026-12-16T21:06:50.083Z",
+      "last": "2026-12-18T14:28:09.682Z",
       "sessions": 2
     },
     "claude-fable-5-2": {
-      "input": 714,
-      "cache_write": 1389801,
-      "cache_read": 65578823,
-      "output": 359746,
+      "input": 1016,
+      "cache_write": 2289323,
+      "cache_read": 92658952,
+      "output": 565859,
       "first": "2026-12-16T16:05:13.280Z",
-      "last": "2026-12-16T21:06:45.313Z",
+      "last": "2026-12-18T14:28:30.535Z",
       "sessions": 1
     },
     "gpt-6.3-astra": {

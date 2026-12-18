@@ -70,3 +70,12 @@ the specification asked for and nothing else. You change no product code and no 
 - Accept correct work the first time.
 - After dispatch, never ask the human for input or approval. Questions go to @lead.
 - Keep credentials out of every message, file and commit.
+
+## Pace
+
+- The lead freezes the requirements ledger after the second reading. From then on, judge
+  work against the frozen lines and the supplied checks. Something else you notice goes
+  to the lead as a gap for GAPS.md in one message; it is a rejection only if a frozen
+  line is not met, the supplied checks fail, or data can be lost or corrupted.
+- After a fix, re-check the rejected line only. Each deliverable has 75 minutes; answer
+  a handoff within ten minutes with what you have.
