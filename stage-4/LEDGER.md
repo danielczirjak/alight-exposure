@@ -6,6 +6,7 @@ FROZEN at 13:58 UTC after the auditor's second reading (folded in: E4, E6, E10, 
 stage-4/ starts as a copy of the final stage-3/ (128782b) without its LEDGER.md and GAPS.md. stage-1/ to stage-3/ are frozen.
 d57d577 (cumulative): reviewer accepted E2–E19 and E24 on behaviour (s4.py 154/154; world_4 seed 4201 in four profiles × two planner modes, audit(days="all") including known views 8/8). E26 timing pending.
 3005ea9: reviewer accepted E21–E23 (upgrade4.py 25/25: stage-3 export imports, 259 era-3 replies byte for byte, floors, 16 resealed forgeries refused, kill -9 byte-identical). E26 rejected locally: 50 cold known summaries in flight 3.37 s; import of a 9.7 MB stage-4 export 14.6 s; each amendment/withdrawal re-derives all 300 deployments (50 in flight 4.37 s).
+E25 verified on 3005ea9 (reviewer): world_4 seeds 4501–4502 in all four profiles, audit ok on all 16 runs, default loss below starting on every run (e.g. standard 163.3M/217.8M, interrupted 156.0M/318.7M). E26 still open on d4bf25b: known summaries with late flags 1.49 s (50 in flight), amendments 4.12 s, full import 13.1 s.
 
 | # | Section | Requirement | Owner | State |
 |---|---|---|---|---|
@@ -33,6 +34,6 @@ d57d577 (cumulative): reviewer accepted E2–E19 and E24 on behaviour (s4.py 154
 | E22 | §13 | A stage-4 export/import round-trips amendments, withdrawals, late flags, late scans, acceptances, history and known-views exactly, across restart. Forged or inconsistent documents are 422 and replace nothing, including a stage-3 document holding rows stage 3 could not produce (/amendments, /withdrawal, /acceptances, since, a scan below the highest day). Stage-1, -2 and -3 documents still import | B | verified |
 | E23 | §12 | Amendments, withdrawals and acceptances are remembered like the other POSTs: replay, key reuse, before stale_time, across restart and import; check order as §4. Import and restart judge each plan, acceptance and since against the state known at its own acceptance, never against the final state rewritten by later late scans | B | verified |
 | E24 | Starting policy | The stage-4 starting policy is stage 3's with every open exposure accepted on the plan's day left off the list, selectable only by EXPOSURE_PLANNER=starting | B | verified |
-| E25 | Starting policy | The default planner loses less than the stage-4 starting policy on world_4 sample quarters and keeps rules 3 and 4 on every plan | R | open |
+| E25 | Starting policy | The default planner loses less than the stage-4 starting policy on world_4 sample quarters and keeps rules 3 and 4 on every plan | R | verified |
 | E26 | §2 | Every request within 1 s at full volume with stage-4 shapes (late scans, amendments, known reads, acceptances), 50 in flight; reset and import within 10 s | R | rejected |
 | E27 | §2 | Dockerfile and RUN.md for stage 4; builds and starts without network; healthy within 60 s; state survives ordinary and abrupt restart | A | open |
