@@ -1,8 +1,5 @@
 # Factory
 
-Draft of 14 Dec 2026, seats revised 15 Dec. Has to be enough on its own for another team to set this factory up.
-Sections are filled from real runs; the figures from practice run 1 are
-estimates from the room and Band, not yet measured with the harness.
 
 ## Seats
 
@@ -151,7 +148,7 @@ needed 1 h 52 min for stage 1 without a brake closed stage 4 in 36 minutes with 
   copy of the harness: and again after the second run: stages 1, 2, 3 and 4 all pass
   (`highest contiguous stage: 4`). These are the shipped checks, a part of the full set.
 - Output tokens by model, both runs: Opus 929,458 (lead, builder); Sonnet 588,967
-  (verifier, reviewer); Fable 565,859 (auditor); gpt-6.3-astra 396,498 (five Codex seats).
+  (verifier, auditor); Fable 565,859 (reviewer); gpt-6.3-astra 396,498 (five Codex seats).
 - The room holds 10,040 events, 367 of them text messages.
 - **The first run was not hands off after stage 1.** Stage 1 ran on one dispatch message
   and nothing else. After that the owner stopped the Claude seats to save usage
