@@ -1,5 +1,9 @@
 # Alight: Exposure, built by a five seat factory
 
+![Team Alight: five AI agents build a working app from a written brief](after-the-run/images/cover.jpg)
+
+[Watch the 4 minute video](https://youtu.be/XPRaHb7TrOI)
+
 Entry of team Alight to the Dark Factory Hackathon (Starfield Labs and BAND, December 2026).
 
 - Team: Taira Ribeiro, Daniel Czirjak
