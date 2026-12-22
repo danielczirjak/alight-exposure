@@ -279,3 +279,34 @@ dispatch and no other human message):
 6. `setup/check-seat-isolation.sh` (read only, any time after the first turns) shows per
    seat that it loaded no instruction file and no owner skill, and that its sandbox sees
    only the run folder.
+
+## After the judged run: does the factory carry over? (22 Dec)
+
+Nothing above was changed after the judged run. This section and the folder
+`after-the-run/` were added on 22 Dec and are not part of the judged evidence.
+
+To test whether the factory only works for the task it was tuned on, we gave the same
+seats and the same mandates a different kind of job: an original browser game
+("Tidewatch", 30 numbered rules, two stages, spec in `after-the-run/GAME-SPEC.md`).
+
+| | Result |
+|---|---|
+| Time from dispatch to last final commit | 45 minutes (stage 1: 21, stage 2: 24; budget 60 each) |
+| Human messages | 1, the dispatch |
+| Seats | lead, builder, reviewer on claude-opus-5-6; auditor on Codex gpt-6.3-astra |
+| Checks | 102 of 102 of the team's own tests pass on the operator's machine; the operator's own 23 rule cases and 200 seed playthroughs pass |
+| Rejections | all closed in one fix round each; the Codex auditor rejected twice with evidence |
+
+What carried over unchanged: the requirements ledger, the frozen second reading, one fix
+round per rejection, and a sign-off by a seat on another vendor's model.
+
+What did not: the seats have no browser, so they could not see the page they built. The
+rules were right and the game looked like a form. The owner said so after playing it.
+
+The workflow change that follows from that, built the same day and not yet run to a
+final commit: `after-the-run/shots-loop.sh`. After every commit the host renders the
+committed page in headless Chrome in eight game states at two sizes and writes the
+pictures where the seats can read them. The trial mandates in `after-the-run/mandates/`
+add: the builder reads the newest pictures before claiming a visual rule, and the
+reviewer accepts or rejects a visual rule only by naming the picture that shows it.
+Full account, including what the operator could not check: `after-the-run/GAME-TRIAL-RESULT.md`.
